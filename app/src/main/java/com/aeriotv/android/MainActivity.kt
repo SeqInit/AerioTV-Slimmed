@@ -227,7 +227,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 if (event.isLongPress || event.repeatCount >= MINI_CLOSE_HOLD_REPEAT) {
                     // Remote Control map: guide rightLong slot. Default =
-                    // closeMiniPlayer (today's behavior). The hold pin stays
+                    // none (this path is skipped); only an explicit Close mini
+                    // player or Resume player mapping runs. The hold pin stays
                     // for ANY mapped action so a still-held Right can't fly
                     // focus across the guide after the action fires.
                     when (rightLongAction) {

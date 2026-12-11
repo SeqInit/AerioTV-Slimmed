@@ -242,7 +242,11 @@ data class RemoteControlMap(
                 RemoteSlot.OK_LONG to GuideRemoteAction.PROGRAM_MENU,
                 RemoteSlot.LEFT_SHORT to GuideRemoteAction.NAVIGATE,
                 RemoteSlot.RIGHT_SHORT to GuideRemoteAction.NAVIGATE,
-                RemoteSlot.RIGHT_LONG to GuideRemoteAction.CLOSE_MINI_PLAYER,
+                // Unmapped by default: a held Right with the mini player up
+                // used to close it, which stopped the channel for anyone who
+                // just held Right to browse the guide. Close mini player stays
+                // available in Settings > Remote Control > Right (Hold).
+                RemoteSlot.RIGHT_LONG to GuideRemoteAction.NONE,
                 RemoteSlot.PLAY_PAUSE to GuideRemoteAction.RESUME_PLAYER,
                 RemoteSlot.BACK_SHORT to GuideRemoteAction.BACK_LADDER,
                 RemoteSlot.BACK_LONG to GuideRemoteAction.NONE,
