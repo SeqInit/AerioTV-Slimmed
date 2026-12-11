@@ -69,6 +69,9 @@ enum class PlayerRemoteAction(val wire: String) {
     SUBTITLES("subtitles"), AUDIO_TRACKS("audioTracks"),
     ASPECT_RATIO("aspectRatio"), RECORD("record"),
     SLEEP_TIMER("sleepTimer"), OPEN_SEARCH("openSearch"),
+    /** Open the Switch Stream picker (Dispatcharr channels with fallback
+     *  streams; a no-op where the account or source can't switch). */
+    SWITCH_STREAM("switchStream"),
     /** Fixed hold-Back behavior (stop with NO mini promotion); dispatched
      *  by MainActivity's long-Back path, deliberately NOT offered as a
      *  mappable choice in settings (Back semantics stay hardcoded). */
@@ -210,8 +213,7 @@ data class RemoteControlMap(
          *  show controls, Up/Down = channel surf, hold-Up = recently
          *  watched, hold-Down = search, Right = previous-channel zap,
          *  hold-Right = program info. In the guide, Select plays, hold-Select
-         *  opens the program menu, hold-Left opens the group menu (sidebar
-         *  mode) or browses earlier programs (top pills). */
+         *  opens the program menu, and a held arrow keeps moving. */
         val DEFAULT = RemoteControlMap(
             preset = RemotePreset.DEFAULT,
             player = mapOf(
@@ -231,8 +233,11 @@ data class RemoteControlMap(
                 RemoteSlot.CHANNEL_UP to PlayerRemoteAction.CHANNEL_UP,
                 RemoteSlot.CHANNEL_DOWN to PlayerRemoteAction.CHANNEL_DOWN,
             ),
-            // LEFT_LONG is deliberately absent: its default depends on the
-            // group selector and is resolved in guideAction(slot, sidebarGroups).
+            // Held Left / Right keep moving through the guide (2026-12-11), the
+            // same as a held Up / Down. LEFT_LONG used to be left unset so it
+            // resolved to the group sidebar / earlier programs through
+            // guideAction(slot, sidebarGroups); a CUSTOM map without the slot
+            // still resolves that way. Both old actions stay assignable.
             guide = mapOf(
                 RemoteSlot.FFWD to GuideRemoteAction.PAGE_DOWN,
                 RemoteSlot.REWIND to GuideRemoteAction.PAGE_UP,
@@ -242,11 +247,12 @@ data class RemoteControlMap(
                 RemoteSlot.OK_LONG to GuideRemoteAction.PROGRAM_MENU,
                 RemoteSlot.LEFT_SHORT to GuideRemoteAction.NAVIGATE,
                 RemoteSlot.RIGHT_SHORT to GuideRemoteAction.NAVIGATE,
-                // Unmapped by default: a held Right with the mini player up
-                // used to close it, which stopped the channel for anyone who
-                // just held Right to browse the guide. Close mini player stays
-                // available in Settings > Remote Control > Right (Hold).
-                RemoteSlot.RIGHT_LONG to GuideRemoteAction.NONE,
+                RemoteSlot.LEFT_LONG to GuideRemoteAction.NAVIGATE,
+                // A held Right used to close the mini player, which stopped the
+                // channel for anyone who just held Right to browse the guide.
+                // Close mini player stays available in Settings > Remote
+                // Control > Right (Hold).
+                RemoteSlot.RIGHT_LONG to GuideRemoteAction.NAVIGATE,
                 RemoteSlot.PLAY_PAUSE to GuideRemoteAction.RESUME_PLAYER,
                 RemoteSlot.BACK_SHORT to GuideRemoteAction.BACK_LADDER,
                 RemoteSlot.BACK_LONG to GuideRemoteAction.NONE,

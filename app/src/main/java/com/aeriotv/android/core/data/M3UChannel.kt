@@ -74,12 +74,15 @@ data class M3UChannel(
 /**
  * True when [programme] is replayable from this channel's catch-up archive:
  * the programme has ENDED (panels report has_archive=0 for the airing show;
- * its archive is still being written) and its end falls inside the retention
- * window. The 30-day cap mirrors Dispatcharr's server-side clamp.
+ * its archive is still being written) and its START falls inside the
+ * retention window, so the whole programme is still in the archive. (The end
+ * used to be checked, which kept the badge on a programme whose opening had
+ * already rolled out of the window.) The 30-day cap mirrors Dispatcharr's
+ * server-side clamp.
  */
 fun M3UChannel.canReplay(programme: EPGProgramme, nowMillis: Long): Boolean {
     if (!hasCatchup || programme.isPlaceholder) return false
     val windowMs = minOf(catchupDays, 30) * 86_400_000L
     return programme.endMillis <= nowMillis &&
-        programme.endMillis > nowMillis - windowMs
+        programme.startMillis >= nowMillis - windowMs
 }

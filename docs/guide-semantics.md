@@ -129,9 +129,10 @@ runs at background thread priority.
   top; else top channel; the tab hosts decide anything beyond that. Double
   press while a mini player is up = scroll to top (300 ms debounce); a single
   press expands the mini player.
-- Hold-Left opens the group sidebar (0.32 s in sidebar mode, 0.5 s otherwise);
-  hold-Right closes the mini player when so mapped; hold-Select opens program
-  info (0.35 s). Page up/down step rows (default 5); timeline jump steps hours
+- A held arrow keeps moving in its direction (Up / Down per key repeat; Left /
+  Right step per repeat once held 0.5 s). ANDROID: hold-Left / hold-Right can
+  be remapped (group sidebar, earlier programs, close mini player);
+  hold-Select opens program info (0.35 s). Page up/down step rows (default 5); timeline jump steps hours
   (default 2.5 h).
 
 ## 7. Rendering

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -139,6 +140,9 @@ internal fun SidebarPlayerChrome(
     onTuneRecent: (String) -> Unit,
     onClearHistory: () -> Unit,
     onOpenOptions: () -> Unit,
+    /** Switch Stream; null hides the button (no fallback stream, or the
+     *  account / source cannot switch). */
+    onSwitchStream: (() -> Unit)? = null,
     /** Restart the host's auto-hide countdown (every focus move / press). */
     onInteraction: () -> Unit,
 ) {
@@ -226,6 +230,7 @@ internal fun SidebarPlayerChrome(
                         onRestartProgram = onRestartProgram,
                         onGoLive = onGoLive,
                         onRecord = onRecord,
+                        onSwitchStream = onSwitchStream,
                         onDown = { tilesMode = true },
                     )
                 } else {
@@ -399,6 +404,7 @@ private fun TransportRow(
     onRestartProgram: () -> Unit,
     onGoLive: () -> Unit,
     onRecord: () -> Unit,
+    onSwitchStream: (() -> Unit)?,
     onDown: () -> Unit,
 ) {
     Box(
@@ -447,6 +453,12 @@ private fun TransportRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(28.dp),
         ) {
+            // Switch Stream sits first in the right cluster: at the live edge
+            // Fast forward / Go live are disabled (unfocusable), so it is ONE
+            // Right from the Play/Pause the controls open on.
+            if (onSwitchStream != null) {
+                TransportButton(Icons.Outlined.SwapHoriz, "Switch Stream", enabled = true, onClick = onSwitchStream)
+            }
             LiveBadge(atLive = atLive, onClick = onGoLive)
             if (canRecord) RecordDot(onClick = onRecord)
         }

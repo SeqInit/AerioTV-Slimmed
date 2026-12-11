@@ -30,6 +30,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -810,6 +811,72 @@ fun PlayerScreen(
     // know the proxy's active stream, so track the last one the user switched
     // to (reset on channel change) to radio-mark it on re-open.
     val switchedStreamIdState = remember(currentChannel?.id) { mutableStateOf<Int?>(null) }
+    // Switch Stream lives here (not in the chrome section) so the chrome's
+    // Streams button, its Options menu row and the remote map's Switch stream
+    // action all open the same picker. Same gate as the chrome: the
+    // CanSwitchStream capability plus a Dispatcharr channel PK (XC / M3U have
+    // no streams list to switch between).
+    val canSwitchStream = com.aeriotv.android.ui.LocalIsDispatcharrAdmin.current &&
+        currentChannel?.dispatcharrChannelId != null
+    val openSwitchStream: () -> Unit = open@{
+        val ch = currentChannel ?: return@open
+        val chPk = ch.dispatcharrChannelId ?: return@open
+        val uuid = ch.id.removePrefix("disp:")
+        scope.launch {
+            // Re-read the user level before opening: an admin can promote
+            // or demote the account at any time, and the picker follows
+            // the live answer (fail closed), not the launch-time one.
+            if (!onRecheckSwitchStreamAllowed("Switch Stream open")) {
+                Toast.makeText(
+                    context,
+                    SWITCH_DENIED_MESSAGE,
+                    Toast.LENGTH_LONG,
+                ).show()
+                return@launch
+            }
+            val streams = onLoadChannelStreams(chPk)
+            // Prefer the in-session selection for the radio mark: after an
+            // event-apply switch the server leaves /proxy/ts/status's stream_id
+            // stale (it only refreshes url), so switchedStreamId is the truthful
+            // "what we last switched to". Fall back to status stream_id when we
+            // haven't switched anything this session (correct on first read).
+            // Server first: when status names a stream that the app did
+            // not pick and the follow loop has adopted an external switch,
+            // switchedStreamId already holds the server's id. Otherwise
+            // the app's own pick wins over a stale event-apply stream_id.
+            val current = onLoadCurrentStreamId(uuid)
+            val marked = switchedStreamIdState.value ?: current
+            if (current != null && marked == current) {
+                Log.i(TAG, "[SwitchStream] radio follows server stream_id=$current")
+            }
+            switchStream = SwitchStreamState(
+                streams = streams,
+                currentStreamId = marked,
+            )
+        }
+    }
+    // The Switch Stream BUTTON only shows on a channel with a fallback stream
+    // (more than one member stream); the Options menu row keeps showing for
+    // every switchable channel. A channel's stream list is not part of the
+    // channel payload, so it is read once per channel this session, after a
+    // short settle so channel surfing does not fire a request per flip. Until
+    // the answer arrives (or if the read fails) the button stays hidden.
+    val alternateStreamsByChannel = remember { mutableStateMapOf<String, Boolean>() }
+    LaunchedEffect(currentChannel?.id, canSwitchStream) {
+        val ch = currentChannel ?: return@LaunchedEffect
+        val chPk = ch.dispatcharrChannelId ?: return@LaunchedEffect
+        if (!canSwitchStream || ch.id in alternateStreamsByChannel) return@LaunchedEffect
+        delay(1_500)
+        val count = runCatching { onLoadChannelStreams(chPk).size }.getOrNull() ?: return@LaunchedEffect
+        alternateStreamsByChannel[ch.id] = count > 1
+        Log.i(TAG, "[SwitchStream] ${ch.id} streams=$count button=${count > 1}")
+    }
+    val showSwitchStreamButton = canSwitchStream &&
+        currentChannel?.id?.let { alternateStreamsByChannel[it] } == true
+    // The remote-action executor is registered once per exoWindowState, so it
+    // reads these through State to see the current channel.
+    val canSwitchStreamLatest by rememberUpdatedState(canSwitchStream)
+    val openSwitchStreamLatest by rememberUpdatedState(openSwitchStream)
 
     // Follow EXTERNAL upstream switches we didn't initiate: a stream changed from
     // the Dispatcharr WebUI Stats page, OR Dispatcharr's automatic server-side
@@ -1491,7 +1558,11 @@ fun PlayerScreen(
                         native.keyCode == android.view.KeyEvent.KEYCODE_ENTER)
                 ) {
                     val okLongAction = remoteMap.playerAction(com.aeriotv.android.core.remote.RemoteSlot.OK_LONG)
-                    if (okLongAction != com.aeriotv.android.core.remote.PlayerRemoteAction.NONE) {
+                    // A hold mapped to Switch stream on a channel that can't
+                    // switch counts as unmapped, so OK keeps acting on press.
+                    val okLongUsable = okLongAction != com.aeriotv.android.core.remote.PlayerRemoteAction.NONE &&
+                        (okLongAction != com.aeriotv.android.core.remote.PlayerRemoteAction.SWITCH_STREAM || canSwitchStream)
+                    if (okLongUsable) {
                         when (native.action) {
                             android.view.KeyEvent.ACTION_DOWN -> {
                                 if (native.repeatCount == 0) {
@@ -1721,8 +1792,6 @@ fun PlayerScreen(
             streamInfoState = streamInfoState,
             subtitlesState = subtitlesState,
             audioTracksState = audioTracksState,
-            switchStreamState = switchStreamState,
-            switchedStreamIdState = switchedStreamIdState,
             playbackSpeedSheetState = playbackSpeedSheetState,
             chromeMenuOpenState = chromeMenuOpenState,
             sleepEndsAtState = sleepEndsAtState,
@@ -1730,9 +1799,8 @@ fun PlayerScreen(
             commitScrubCatchup = commitScrubCatchup,
             commitScrubWall = commitScrubWall,
             scrubStep = scrubStep,
-            onLoadChannelStreams = onLoadChannelStreams,
-            onLoadCurrentStreamId = onLoadCurrentStreamId,
-            onRecheckSwitchStreamAllowed = onRecheckSwitchStreamAllowed,
+            onShowSwitchStream = openSwitchStream,
+            showSwitchStreamButton = showSwitchStreamButton,
             reportInteraction = reportInteraction,
             onClose = onClose,
             onTuneChannelId = { id ->
@@ -2010,6 +2078,13 @@ fun PlayerScreen(
                     exoWindowState.onLiveChannelFlip?.invoke(+1) ?: false
                 com.aeriotv.android.core.remote.PlayerRemoteAction.CHANNEL_DOWN ->
                     exoWindowState.onLiveChannelFlip?.invoke(-1) ?: false
+                com.aeriotv.android.core.remote.PlayerRemoteAction.SWITCH_STREAM -> {
+                    // Not switchable here (non-admin, XC / M3U): decline so
+                    // the press falls through like an unmapped one.
+                    if (!canSwitchStreamLatest) return@act false
+                    openSwitchStreamLatest()
+                    true
+                }
                 com.aeriotv.android.core.remote.PlayerRemoteAction.NONE -> true
                 else -> false
             }
@@ -2433,8 +2508,6 @@ private fun LiveRewindChromeSection(
     streamInfoState: MutableState<StreamInfoSnapshot?>,
     subtitlesState: MutableState<SubtitlesState?>,
     audioTracksState: MutableState<AudioTracksState?>,
-    switchStreamState: MutableState<SwitchStreamState?>,
-    switchedStreamIdState: MutableState<Int?>,
     playbackSpeedSheetState: MutableState<Float?>,
     chromeMenuOpenState: MutableState<Boolean>,
     sleepEndsAtState: MutableState<Long?>,
@@ -2442,9 +2515,11 @@ private fun LiveRewindChromeSection(
     commitScrubCatchup: (Long) -> Unit,
     commitScrubWall: (Long) -> Unit,
     scrubStep: (Int, Boolean) -> Unit,
-    onLoadChannelStreams: suspend (Int) -> List<StreamOption>,
-    onLoadCurrentStreamId: suspend (String) -> Int?,
-    onRecheckSwitchStreamAllowed: suspend (String) -> Boolean,
+    /** Opens the Switch Stream picker (PlayerScreen owns it so the remote
+     *  map's Switch stream action and the chrome share one path). */
+    onShowSwitchStream: () -> Unit,
+    /** The channel has a fallback stream: show the Switch Stream button. */
+    showSwitchStreamButton: Boolean,
     reportInteraction: () -> Unit,
     onClose: () -> Unit,
     /** Keep Recent Channels Live: tune a kept channel from the Options menu. */
@@ -2486,8 +2561,6 @@ private fun LiveRewindChromeSection(
     var streamInfo by streamInfoState
     var subtitles by subtitlesState
     var audioTracks by audioTracksState
-    var switchStream by switchStreamState
-    var switchedStreamId by switchedStreamIdState
     var playbackSpeedSheet by playbackSpeedSheetState
     var chromeMenuOpen by chromeMenuOpenState
     var sleepEndsAt by sleepEndsAtState
@@ -2700,43 +2773,8 @@ private fun LiveRewindChromeSection(
                 syncLines = emptyList(),
             )
         },
-        onShowSwitchStream = {
-            val ch = currentChannel ?: return@PlayerChromeOverlay
-            val chPk = ch.dispatcharrChannelId ?: return@PlayerChromeOverlay
-            val uuid = ch.id.removePrefix("disp:")
-            scope.launch {
-                // Re-read the user level before opening: an admin can promote
-                // or demote the account at any time, and the picker follows
-                // the live answer (fail closed), not the launch-time one.
-                if (!onRecheckSwitchStreamAllowed("Switch Stream open")) {
-                    Toast.makeText(
-                        context,
-                        SWITCH_DENIED_MESSAGE,
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    return@launch
-                }
-                val streams = onLoadChannelStreams(chPk)
-                // Prefer the in-session selection for the radio mark: after an
-                // event-apply switch the server leaves /proxy/ts/status's stream_id
-                // stale (it only refreshes url), so switchedStreamId is the truthful
-                // "what we last switched to". Fall back to status stream_id when we
-                // haven't switched anything this session (correct on first read).
-                // Server first: when status names a stream that the app did
-                // not pick and the follow loop has adopted an external switch,
-                // switchedStreamId already holds the server's id. Otherwise
-                // the app's own pick wins over a stale event-apply stream_id.
-                val current = onLoadCurrentStreamId(uuid)
-                val marked = switchedStreamId ?: current
-                if (current != null && marked == current) {
-                    Log.i(TAG, "[SwitchStream] radio follows server stream_id=$current")
-                }
-                switchStream = SwitchStreamState(
-                    streams = streams,
-                    currentStreamId = marked,
-                )
-            }
-        },
+        onShowSwitchStream = onShowSwitchStream,
+        showSwitchStreamButton = showSwitchStreamButton,
         onShowSubtitles = {
             val player = exoHolder.player ?: return@PlayerChromeOverlay
             subtitles = SubtitlesState(
@@ -2848,6 +2886,7 @@ private fun LiveRewindChromeSection(
             onTuneRecent = onTuneChannelId,
             onClearHistory = settingsVm::clearRecentChannels,
             onOpenOptions = { chromeMenuOpen = true },
+            onSwitchStream = if (showSwitchStreamButton) onShowSwitchStream else null,
             onInteraction = reportInteraction,
         )
     }

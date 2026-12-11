@@ -27,6 +27,7 @@ object RemoteControlHints {
         PlayerRemoteAction.OPEN_SEARCH -> "search"
         PlayerRemoteAction.LAST_CHANNEL -> "the previous channel"
         PlayerRemoteAction.MINIMIZE_TO_GUIDE -> "the TV guide"
+        PlayerRemoteAction.SWITCH_STREAM -> "switch stream"
         else -> null
     }
 
@@ -161,6 +162,7 @@ object RemoteControlHints {
         PlayerRemoteAction.RECORD -> "Record"
         PlayerRemoteAction.SLEEP_TIMER -> "Sleep timer"
         PlayerRemoteAction.STOP_PLAYBACK -> "Stop"
+        PlayerRemoteAction.SWITCH_STREAM -> "Switch stream"
         PlayerRemoteAction.NONE -> null
     }
 

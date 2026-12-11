@@ -1151,7 +1151,7 @@ class PlaylistRepository @Inject constructor(
         val pending = CompletableDeferred<Boolean>()
         val running = inFlightCapabilityProbes.putIfAbsent(playlistId, pending)
         if (running != null) return running.await()
-        return try {
+        val outcome = try {
             val before = dao.byId(playlistId)
             val oldLevel = before?.permsLevelLabel() ?: "unknown"
             val willProbe = before != null && before.isDispatcharrDirectConnect() &&
@@ -1175,7 +1175,21 @@ class PlaylistRepository @Inject constructor(
         } finally {
             inFlightCapabilityProbes.remove(playlistId, pending)
         }
+        // An identity repair in this pass asked for a channel reload; run it
+        // now that the in-flight slot is free (see
+        // healIdentityMismatchIfNeeded). Its own probe is a fresh pass, and
+        // identityRepaired stops a second repair, so this cannot loop.
+        if (reloadAfterRepair.remove(playlistId)) {
+            runCatching { dao.byId(playlistId)?.let { refresh(it) } }
+                .onFailure { Log.w(TAG_CAPS, "post-repair channel reload failed", it) }
+        }
+        return outcome
     }
+
+    /** Playlists whose identity repair is waiting for its channel reload. */
+    private val reloadAfterRepair = java.util.Collections.newSetFromMap(
+        ConcurrentHashMap<String, Boolean>(),
+    )
 
     private suspend fun probeCapabilitiesUncoalesced(playlistId: String, force: Boolean): Boolean {
         val playlist = dao.byId(playlistId) ?: return false
@@ -1375,8 +1389,14 @@ class PlaylistRepository @Inject constructor(
         // identity. The Movies / TV Shows and DVR caches key on the api_key
         // as well, so the fresh key misses them and they rebuild on their
         // own.
-        runCatching { dao.byId(playlist.id)?.let { refresh(it) } }
-            .onFailure { Log.w(TAG_CAPS, "post-repair channel reload failed", it) }
+        //
+        // NOT inline: refresh() probes capabilities, and this pass still holds
+        // the playlist's in-flight probe slot, so refresh joined the very pass
+        // it was running inside and awaited itself forever. That froze an Add
+        // Playlist save on "Finishing" whenever the API key belonged to another
+        // user than the typed username (2026-12-11, emulator). probeCapabilities
+        // runs the reload once the slot is released.
+        reloadAfterRepair.add(playlist.id)
         return true
     }
 

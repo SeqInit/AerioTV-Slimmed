@@ -85,6 +85,7 @@ import coil3.request.ImageRequest
 import coil3.toBitmap
 import com.aeriotv.android.core.data.EPGProgramme
 import com.aeriotv.android.core.data.M3UChannel
+import com.aeriotv.android.core.data.canReplay
 import com.aeriotv.android.core.ui.epgFlags
 import com.aeriotv.android.core.ui.seasonEpisodeLabel
 import androidx.compose.material.icons.filled.Star
@@ -403,14 +404,19 @@ fun GuideGrid(
                 // held Left opens the group sidebar and must not pan the
                 // timeline first; a held Right maps to its own action too.
                 // Both presses and holds come from the remote map (Settings >
-                // Remote Control); a hold mapped to NAVIGATE does not latch, so
-                // its release runs the short press instead.
+                // Remote Control). A hold mapped to NAVIGATE (the default)
+                // keeps moving: every key repeat past the hold threshold steps
+                // once, like Up/Down, and the release adds no extra step.
+                // Any other hold action fires once and latches.
                 Key.DirectionRight -> {
                     traceBy = "grid-right(pans-on-release)"
                     if (down) {
                         if (repeat == 0) { rightHoldLatched = false; rightDownSeen = true }
                         val holdAction = remoteAction(RemoteSlot.RIGHT_LONG)
-                        if (!rightHoldLatched && held && holdAction != GuideRemoteAction.NAVIGATE) {
+                        if (held && holdAction == GuideRemoteAction.NAVIGATE) {
+                            rightHoldLatched = true
+                            state.stepRight()
+                        } else if (!rightHoldLatched && held) {
                             rightHoldLatched = true
                             runAction(holdAction)
                         }
@@ -438,7 +444,10 @@ fun GuideGrid(
                     if (down) {
                         if (repeat == 0) { leftHoldLatched = false; leftDownSeen = true }
                         val holdAction = remoteAction(RemoteSlot.LEFT_LONG)
-                        if (!leftHoldLatched && held && holdAction != GuideRemoteAction.NAVIGATE) {
+                        if (held && holdAction == GuideRemoteAction.NAVIGATE) {
+                            leftHoldLatched = true
+                            state.stepLeft(nowMs)
+                        } else if (!leftHoldLatched && held) {
                             leftHoldLatched = true
                             runAction(holdAction)
                         }
@@ -880,6 +889,8 @@ private fun GridRow(
     // 78 dp column. 11 sp bold so the widest number the app emits ("1500.5")
     // still clears the two end glyphs without overlapping them.
     val railSmallBandNumberStyle = TextStyle(color = tertiary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    // The catch-up clock's day count ("2d"), same tint as the clock glyph.
+    val railCatchupDaysStyle = TextStyle(color = tertiary.copy(alpha = 0.8f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
     // TalkBack: one node per row (channel + what is on now). Read in
     // composition on the 30 s tick only, never per press.
     val rowDescription = remember(channel.id, nowMs / 60_000L) {
@@ -1164,8 +1175,20 @@ private fun GridRow(
             val endInset = bandInset + hairlinePx
             val gap = (GUIDE_TV_BAND_GLYPH_GAP).toPx()
             val glyphTop = ((bandH - iconPx) / 2f).coerceAtLeast(0f)
-            // The clock sits hard at the end; the star sits one gap before it.
-            val clockLeft = (railWidthPx - iconPx - endInset).coerceAtLeast(0f)
+            // The catch-up group (clock + archive days, "2d") sits hard at the
+            // end; the star sits one gap before it. The day count is the
+            // channel's archive retention, capped at 30 like the server's
+            // playable window, so the rail says how far back replay reaches.
+            val daysLabel = if (channel.hasCatchup) {
+                textCache.getOrPut(RAIL_CATCHUP_DAYS_KEY) {
+                    CellText(
+                        textMeasurer.measure("${minOf(channel.catchupDays, 30)}d", style = railCatchupDaysStyle, maxLines = 1),
+                        null,
+                    )
+                }.title
+            } else null
+            val daysW = daysLabel?.let { it.size.width + 1.5.dp.toPx() } ?: 0f
+            val clockLeft = (railWidthPx - iconPx - daysW - endInset).coerceAtLeast(0f)
             if (isFavorite) {
                 // Same box and same baseline as the catch-up clock so the two
                 // sit on one line (a text glyph sat lower, Logan 2026-09-09).
@@ -1177,6 +1200,15 @@ private fun GridRow(
             if (channel.hasCatchup) {
                 translate(left = clockLeft, top = glyphTop) {
                     with(catchupPainter) { draw(Size(iconPx, iconPx), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(tertiary.copy(alpha = 0.8f))) }
+                }
+                daysLabel?.let {
+                    drawText(
+                        it,
+                        topLeft = Offset(
+                            clockLeft + iconPx + 1.5.dp.toPx(),
+                            ((bandH - it.size.height) / 2f).coerceAtLeast(0f),
+                        ),
+                    )
                 }
             }
         }
@@ -1214,6 +1246,7 @@ private fun GridRow(
             // the next cell starts after it. Plain floats, no allocation.
             val airingMinPx = AIRING_MIN_VISIBLE.toPx()
             var drawnRight = 0f
+            var leadSkipped = false
             while (i < cells.size) {
                 val cell = cells[i]
                 if (cell.startMillis >= ve) break
@@ -1224,9 +1257,18 @@ private fun GridRow(
                 // ended inside the lead drew as an untitled sliver left of the
                 // first header label (Logan 2026-10-15). Leave the lead blank
                 // for those; the airing cell still draws from the edge.
-                if (cell.startMillis < vs && cell.endMillis <= nowMs && cell.endMillis <= vs + state.leadMs) continue
+                if (cell.startMillis < vs && cell.endMillis <= nowMs && cell.endMillis <= vs + state.leadMs) { leadSkipped = true; continue }
                 val airing = nowMs in cell.startMillis until cell.endMillis
-                val x0 = ((cell.startMillis - vs) * pxPerMs).coerceAtLeast(drawnRight)
+                // Blanking alone left those rows starting a few minutes in
+                // while rows whose airing cell began before the edge were
+                // flush with it (startup at 5:02, edge 4:57: a dark gap down
+                // the left of every 5:00 row). The cell that follows a
+                // skipped one now starts at the edge too, so every row is
+                // flush; the header labels from the first half hour on are
+                // unchanged.
+                val x0 = if (leadSkipped && cell.startMillis <= vs + state.leadMs) 0f
+                else ((cell.startMillis - vs) * pxPerMs).coerceAtLeast(drawnRight)
+                leadSkipped = false
                 var x1 = ((cell.endMillis - vs) * pxPerMs).coerceAtMost(stripW)
                 if (airing && cell.startMillis < vs && x1 - x0 < airingMinPx) x1 = (x0 + airingMinPx).coerceAtMost(stripW)
                 if (x1 - x0 < MIN_CELL_PX + seam) { drawnRight = maxOf(drawnRight, x1); if (x1 <= x0) continue }
@@ -1362,9 +1404,10 @@ private fun GridRow(
                         // Per-program catch-up badge (iPhone EPGGuideView cell,
                         // ChannelListView.canReplay): aired, and still inside the
                         // channel's archive window (capped at 30 days). Drawn
-                        // before the title in the accent colour.
-                        val replayable = !cell.isPlaceholder && channel.hasCatchup && cell.endMillis <= nowMs &&
-                            nowMs - cell.endMillis <= minOf(channel.catchupDays, 30) * 86_400_000L
+                        // before the title in the accent colour. Same rule as
+                        // Watch / the program sheet, so the tag drops off the
+                        // moment the program is no longer replayable.
+                        val replayable = channel.canReplay(cell, nowMs)
                         var titleX = x
                         if (replayable) {
                             val iconPx = (text.title.size.height * 0.7f)
@@ -1531,6 +1574,7 @@ private const val CELL_TEXT_CACHE_SOFT_CAP = 48
 private const val CELL_TEXT_EVICT_MARGIN_MS = 12 * 3_600_000L
 private const val RAIL_NAME_KEY = Long.MIN_VALUE + 2
 private const val RAIL_UNDER_NUMBER_KEY = Long.MIN_VALUE + 3
+private const val RAIL_CATCHUP_DAYS_KEY = Long.MIN_VALUE + 4
 
 /**
  * The TV rail's top BAND (Logan 2026-09-16, final Apple TV layout): a fixed

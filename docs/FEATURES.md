@@ -82,7 +82,7 @@ moving between them never re-tunes.
 | Audio fallback decoders | `AerioRenderers` + `app/libs/media3-decoder-ffmpeg.aar` | AC-3 / E-AC-3 / MP2 when the device lacks a decoder. |
 | Stream failover | `LiveStreamFailover` (**D**) | Silent-start deadline walks member streams via `change_stream`. |
 | Dispatcharr 503 / connection limit | `Dispatcharr503`, `DispatcharrConnectionLimit`, `Live503LoadErrorPolicy`, `feature/player/ConnectionLimitCard` | Shows the limit card; works with Keep Recent Channels Live (retained connections count). |
-| Switch Stream | `feature/player/SwitchStreamReorder`, `SwitchSkipMediaSource` (**D**) | Manual stream pick from Options; keeps one connection. |
+| Switch Stream | `feature/player/SwitchStreamReorder`, `SwitchSkipMediaSource` (**D**) | Manual stream pick from the player's Switch Stream button (shown only on channels with a fallback stream), the Options menu, or a remote button mapped to Switch stream; keeps one connection. |
 | Learned start gate | `GateSwitchingLoadControl`, `core/preferences/LiveFirstByteLearner` | Per-channel learned buffering before start. |
 | Force HLS (developer) | `ForceHls` (**D**) | Requests `output_format=hls`. |
 | Audio-only channels | `AudioOnlyChannelMemory`, `AudioOnlyTrackGuard`, `AudioOnlyGraceRule`, `DeclaredRadioChannels`, `feature/player/AudioOnlyArtwork` | Remembers audio-only channels so they start fast; feeds *Radio Mode*. |

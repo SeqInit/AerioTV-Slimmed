@@ -148,6 +148,9 @@ fun PlayerChromeOverlay(
     onShowRecord: (ProgramInfoTarget) -> Unit,
     onShowStreamInfo: () -> Unit,
     onShowSwitchStream: () -> Unit,
+    /** Show the dedicated Switch Stream control: the channel has a fallback
+     *  stream. The Options menu row only needs [canSwitchStream]. */
+    showSwitchStreamButton: Boolean = false,
     onShowSubtitles: () -> Unit,
     onShowAudioTracks: () -> Unit,
     onShowPlaybackSpeed: () -> Unit,
@@ -434,6 +437,19 @@ fun PlayerChromeOverlay(
                     onClick = onGoLive,
                         onInteraction = onInteraction,
                     )
+            }
+            // Switch Stream gets its own control beside Options: it used to
+            // live only inside the Options menu (OK, over to Options, open,
+            // scroll), too deep for something reached for whenever a
+            // channel's stream stalls. Only on channels with a fallback
+            // stream; the menu row stays for every switchable channel.
+            if (canSwitchStream && showSwitchStreamButton) {
+                PlayerControlCircle(
+                    icon = Icons.Outlined.SwapHoriz,
+                    title = "Switch Stream",
+                    onClick = onShowSwitchStream,
+                    onInteraction = onInteraction,
+                )
             }
             Box {
                 PlayerControlCircle(
@@ -1642,7 +1658,17 @@ fun AudioTracksSheet(
     onDismiss: () -> Unit,
 ) {
     com.aeriotv.android.ui.FormFactorModal(onDismiss = onDismiss) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+        // verticalScroll: FormFactorModal caps the TV dialog at 480dp, and a
+        // recording with several audio tracks pushes the Audio Sync slider and
+        // buttons past that cap. Unscrolled, Column squeezed them to zero
+        // height at the bottom edge, so D-pad DOWN from the last track found
+        // nothing and only RIGHT happened to reach them. Scrolling keeps them
+        // full-size and focus brings each one into view on the way down.
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
             Text(
                 text = "Audio Track",
                 style = MaterialTheme.typography.titleMedium,

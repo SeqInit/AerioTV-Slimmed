@@ -222,7 +222,7 @@ numeric id or session token; reverse proxies usually need a wildcard there.
 | 9 | Server | `/api/core/settings/` | server-wide switches such as whether Catch-Up is enabled |
 | 10 | Channels and guide | `/api/channels/channels/` | the channel list for the playlist |
 | 11 | Channels and guide | `/api/channels/channels/<id>/` | one channel's details and stream order (Switch Stream reorder); `PATCH` with `is_radio` for Mark as Radio Channel and Unmark Radio Channel (admin only) |
-| 12 | Channels and guide | `/api/channels/channels/<id>/streams/` | a channel's member streams for Switch Stream |
+| 12 | Channels and guide | `/api/channels/channels/<id>/streams/` | a channel's member streams for Switch Stream; also read once per channel while playing (admin only) to show the Switch Stream button only when the channel has a fallback stream |
 | 13 | Channels and guide | `/api/channels/groups/` | channel groups for the group pills and sidebar |
 | 14 | Channels and guide | `/api/channels/profiles/` | channel profiles for the Edit Playlist picker and the admin Channel Profiles assignment |
 | 15 | Channels and guide | `/api/channels/profiles/<id>/` | the channels inside the chosen profile |

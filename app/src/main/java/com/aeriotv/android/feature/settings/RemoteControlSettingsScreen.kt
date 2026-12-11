@@ -95,6 +95,7 @@ private val PLAYER_ACTION_CHOICES = listOf(
     PlayerRemoteAction.SEEK_BACKWARD,
     PlayerRemoteAction.MINIMIZE_TO_GUIDE,
     PlayerRemoteAction.CHANNEL_LIST,
+    PlayerRemoteAction.SWITCH_STREAM,
     PlayerRemoteAction.NONE,
 )
 
@@ -210,6 +211,7 @@ private val PlayerRemoteAction.displayName: String
         PlayerRemoteAction.RECORD -> "Record"
         PlayerRemoteAction.SLEEP_TIMER -> "Sleep timer"
         PlayerRemoteAction.OPEN_SEARCH -> "Search"
+        PlayerRemoteAction.SWITCH_STREAM -> "Switch stream"
         PlayerRemoteAction.NONE -> "Do nothing"
     }
 
