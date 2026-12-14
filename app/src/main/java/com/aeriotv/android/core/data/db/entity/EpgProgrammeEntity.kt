@@ -20,8 +20,17 @@ import androidx.room.PrimaryKey
 @Entity(
     tableName = "epg_programme",
     indices = [
-        Index(value = ["playlistId"]),
-        Index(value = ["playlistId", "channelId"]),
+        // v38: no bare (playlistId) or (playlistId, channelId) index. Both are
+        // prefixes of the unique (playlistId, channelId, startMillis) index
+        // below, which serves every lookup they did, so they only cost a
+        // B-tree write per row on each ~139K-row guide merge. Their two slots
+        // went to the launch aggregates, which had no index to answer them:
+        // EpgProgrammeDao.earliestStart walked the playlist's whole slice of
+        // the unique index, and newestFetchedAt read EVERY row the playlist
+        // owns, descriptions included, on each cold launch and each
+        // foreground staleness check. Both are now one index seek.
+        Index(value = ["playlistId", "startMillis"]),
+        Index(value = ["playlistId", "fetchedAt"]),
         Index(value = ["endMillis"]),
         // The launch guide read (EpgProgrammeDao.forPlaylistInWindow) filters
         // `playlistId = ? AND endMillis > ? AND startMillis < ?`. SQLite uses

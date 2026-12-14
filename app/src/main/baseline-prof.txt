@@ -96,3 +96,24 @@ HSPLcoil3/**->**(**)**
 # scaffold and entered from the guide; keep its setup/render path native.
 # ---------------------------------------------------------------------------
 HSPLandroidx/media3/**->**(**)**
+
+# ---------------------------------------------------------------------------
+# The data path under the screens above. These were the uncovered gap: the
+# app's own @Serializable classes and DAOs are compiled (com/aeriotv/** above),
+# but the library code they call into each step was not, so on a fresh install
+# that code ran interpreted until JIT warmed it.
+#   kotlinx.serialization -- the streaming JSON reader behind every Dispatcharr
+#     and Xtream decode, including the multi-MB /api/epg/grid/, channel and
+#     VOD catalog responses parsed at launch and on each refresh.
+#   OkHttp + Okio -- every API call and image fetch, and the live/VOD stream
+#     bytes themselves (media3-datasource-okhttp reads each TS chunk via Okio).
+#   Ktor -- the client pipeline wrapping those API calls.
+#   Room + androidx.sqlite -- the guide cache read at launch (hundreds of
+#     thousands of epg_programme rows on a large source) and every merge.
+# ---------------------------------------------------------------------------
+HSPLkotlinx/serialization/**->**(**)**
+HSPLokhttp3/**->**(**)**
+HSPLokio/**->**(**)**
+HSPLio/ktor/**->**(**)**
+HSPLandroidx/room/**->**(**)**
+HSPLandroidx/sqlite/**->**(**)**

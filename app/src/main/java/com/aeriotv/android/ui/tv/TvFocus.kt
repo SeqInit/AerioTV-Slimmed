@@ -6,7 +6,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -60,7 +62,7 @@ fun Modifier.tvFocusScale(
     focused: Boolean,
     focusedScale: Float = 1.08f,
 ): Modifier {
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = if (focused) focusedScale else 1f,
         // tvOS grows the focused element with easeInOut over 0.15 s and does
         // NOT overshoot (MoviesView.swift:3840-3856, :3444). The spring this
@@ -81,12 +83,21 @@ fun Modifier.tvFocusScale(
     // low-power Android TV box composite that many layers per frame and lagged
     // D-pad navigation. Gating on `focused || scale != 1f` means at most the
     // one focused element (plus the one animating back) ever owns a layer.
-    return if (focused || scale != 1f) {
+    //
+    // The gate reads the animation through derivedStateOf, and the per-frame
+    // value is read only inside the graphicsLayer block (the draw phase).
+    // Reading `scale.value != 1f` directly here made every caller (each card,
+    // pill and action circle using this modifier) recompose on every frame of
+    // the 150 ms grow AND of the neighbour's shrink, i.e. two composables
+    // recomposing ~9 times each per D-pad step. Now composition sees only the
+    // two transitions (leaves rest, returns to rest).
+    val animating by remember(scale) { derivedStateOf { scale.value != 1f } }
+    return if (focused || animating) {
         this
             .zIndex(1f)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = scale.value
+                scaleY = scale.value
             }
     } else {
         this

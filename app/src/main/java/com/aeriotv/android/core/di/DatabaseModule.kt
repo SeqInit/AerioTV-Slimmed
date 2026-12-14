@@ -535,6 +535,28 @@ object DatabaseModule {
         MIGRATION_36_37_SQL.forEach(exec)
     }
 
+    /**
+     * v38 (perf): epg_programme trades two redundant indexes for the two the
+     * launch aggregates need (see EpgProgrammeEntity). (playlistId) and
+     * (playlistId, channelId) are prefixes of the unique (playlistId,
+     * channelId, startMillis) index, so dropping them changes no query plan
+     * and keeps the per-row write cost of a guide merge where it was. The
+     * drops run first so the one-time index build has their pages to reuse.
+     * Index names are Room's generated ones, which its schema check matches.
+     */
+    internal val MIGRATION_37_38_SQL = listOf(
+        "DROP INDEX IF EXISTS `index_epg_programme_playlistId`",
+        "DROP INDEX IF EXISTS `index_epg_programme_playlistId_channelId`",
+        "CREATE INDEX IF NOT EXISTS `index_epg_programme_playlistId_startMillis` ON `epg_programme` (`playlistId`, `startMillis`)",
+        "CREATE INDEX IF NOT EXISTS `index_epg_programme_playlistId_fetchedAt` ON `epg_programme` (`playlistId`, `fetchedAt`)",
+    )
+
+    internal val MIGRATION_37_38 = object : Migration(37, 38) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            MIGRATION_37_38_SQL.forEach(db::execSQL)
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AerioDatabase =
@@ -543,7 +565,7 @@ object DatabaseModule {
             // exists. Destructive fallback is scoped to ONLY pre-v10 dev builds
             // so an unmapped future migration can never silently wipe a real
             // user's saved servers and credentials in the field.
-            .addMigrations(MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36, MIGRATION_36_37)
+            .addMigrations(MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36, MIGRATION_36_37, MIGRATION_37_38)
             .fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4, 5, 6, 7, 8, 9)
             .build()
 

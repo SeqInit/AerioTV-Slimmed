@@ -34,10 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -179,7 +179,9 @@ private fun FilterRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 33.dp)
-            .scale(scale)
+            // Read in the layer block (draw phase), not as a .scale() argument,
+            // so the 150 ms focus grow does not recompose the row every frame.
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .alpha(if (pressed) 0.8f else 1f)
             .clip(CircleShape)
             .background(if (focused) Color.White else Color.White.copy(alpha = 0.10f))
