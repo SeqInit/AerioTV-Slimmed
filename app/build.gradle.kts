@@ -28,8 +28,8 @@ android {
         applicationId = "com.seqinit.aeriotv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 74
-        versionName = "0.6.4"
+        versionCode = 75
+        versionName = "0.6.5"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
