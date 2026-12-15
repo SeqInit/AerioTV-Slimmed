@@ -284,6 +284,7 @@ fun PlayerSettingsScreen(
                                 )
                             }
                         }
+                        RewindStorageGroup(viewModel)
                     }
                 }
 

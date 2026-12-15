@@ -24,6 +24,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -1599,6 +1600,34 @@ class AppPreferences @Inject constructor(
         store.edit { it[KEY_LIVE_REWIND_ENABLED] = value }
     }
 
+    /** Live Rewind on an SMB share (core/timeshift/TimeshiftStorage).
+     *  Device-local on purpose: bare keys (not profile-scoped) and not in
+     *  Dispatcharr Sync, since the share, its credentials and the
+     *  per-device folder belong to this box. The password is stored
+     *  encrypted with the Keystore key ([CredentialCipher]). */
+    val liveRewindSmb: kotlinx.coroutines.flow.Flow<com.aeriotv.android.core.timeshift.SmbSettings> =
+        store.data.map {
+            com.aeriotv.android.core.timeshift.SmbSettings(
+                enabled = it[KEY_LIVE_REWIND_SMB_ENABLED] ?: false,
+                host = it[KEY_LIVE_REWIND_SMB_HOST].orEmpty(),
+                share = it[KEY_LIVE_REWIND_SMB_SHARE].orEmpty(),
+                folder = it[KEY_LIVE_REWIND_SMB_FOLDER].orEmpty(),
+                username = it[KEY_LIVE_REWIND_SMB_USER].orEmpty(),
+                password = cipher.decrypt(it[KEY_LIVE_REWIND_SMB_PASSWORD]).orEmpty(),
+            )
+        }.distinctUntilChanged()
+    suspend fun setLiveRewindSmb(value: com.aeriotv.android.core.timeshift.SmbSettings) {
+        val encrypted = cipher.encrypt(value.password).orEmpty()
+        store.edit {
+            it[KEY_LIVE_REWIND_SMB_ENABLED] = value.enabled
+            it[KEY_LIVE_REWIND_SMB_HOST] = value.host.trim()
+            it[KEY_LIVE_REWIND_SMB_SHARE] = value.share.trim()
+            it[KEY_LIVE_REWIND_SMB_FOLDER] = value.folder.trim()
+            it[KEY_LIVE_REWIND_SMB_USER] = value.username.trim()
+            it[KEY_LIVE_REWIND_SMB_PASSWORD] = encrypted
+        }
+    }
+
     /** Live Rewind: rewind depth in minutes (15/30/60/120, default 30). */
     val liveRewindDepthMinutes: kotlinx.coroutines.flow.Flow<Int> =
         store.data.map { it[KEY_LIVE_REWIND_DEPTH_MIN] ?: 30 }
@@ -2117,6 +2146,12 @@ class AppPreferences @Inject constructor(
         val KEY_LIVE_REWIND_RETENTION_HOURS = intPreferencesKey("live_rewind_retention_hours")
         val KEY_LIVE_REWIND_KEEP_RECENT = booleanPreferencesKey("live_rewind_keep_recent")
         val KEY_LIVE_REWIND_KEEP_COUNT = intPreferencesKey("live_rewind_keep_count")
+        val KEY_LIVE_REWIND_SMB_ENABLED = booleanPreferencesKey("live_rewind_smb_enabled")
+        val KEY_LIVE_REWIND_SMB_HOST = stringPreferencesKey("live_rewind_smb_host")
+        val KEY_LIVE_REWIND_SMB_SHARE = stringPreferencesKey("live_rewind_smb_share")
+        val KEY_LIVE_REWIND_SMB_FOLDER = stringPreferencesKey("live_rewind_smb_folder")
+        val KEY_LIVE_REWIND_SMB_USER = stringPreferencesKey("live_rewind_smb_user")
+        val KEY_LIVE_REWIND_SMB_PASSWORD = stringPreferencesKey("live_rewind_smb_password")
         val KEY_SKIP_BACK_SECONDS = intPreferencesKey("skip_back_seconds")
         val KEY_SKIP_FORWARD_SECONDS = intPreferencesKey("skip_forward_seconds")
         val KEY_SKIP_WITHOUT_CONTROLS = booleanPreferencesKey("skip_without_controls")

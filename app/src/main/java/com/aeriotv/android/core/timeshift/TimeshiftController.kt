@@ -83,12 +83,10 @@ class TimeshiftController @Inject constructor(
         // this, disabling the feature (or never watching live again)
         // stranded old buffers on disk until app data was cleared.
         scope.launch {
-            runCatching {
-                store.pruneExpired(FIXED_RETENTION_MS)
-                // Storage Limit setting removed: depth is the knob; the
-                // free-space floor is the invisible seatbelt.
-                store.enforceBudget(store.freeSpaceBudgetBytes())
-            }.onFailure { Log.w(TAG, "startup reaper failed: $it") }
+            // Storage Limit setting removed: depth is the knob; the
+            // free-space floor is the invisible seatbelt.
+            runCatching { store.sweep(FIXED_RETENTION_MS) }
+                .onFailure { Log.w(TAG, "startup reaper failed: $it") }
         }
     }
 
@@ -330,7 +328,6 @@ class TimeshiftController @Inject constructor(
                     channelName = channelName,
                     depthMs = depthMin * 60_000L,
                     retentionMs = FIXED_RETENTION_MS,
-                    budgetBytes = store.freeSpaceBudgetBytes(),
                     protectedDirs = retained.values.map { it.writer.sessionDir }.toSet(),
                 )
                 currentChannelId = channelId
@@ -401,7 +398,7 @@ class TimeshiftController @Inject constructor(
             Log.i(APP_TAG, "[RETAIN] not kept ${chName ?: "?"}: " +
                 if (writer.closed) "buffer closed" else "no channel id or URL")
             writer.close()
-            runCatching { writer.sessionDir.deleteRecursively() }
+            runCatching { writer.deleteSession() }
             return
         }
         val session = RetainedSession(
@@ -549,8 +546,8 @@ class TimeshiftController @Inject constructor(
         stopRetainedFill(session)
         session.writer.close()
         runCatching {
-            if (session.writer.sessionDir.deleteRecursively()) {
-                Log.i(TAG, "released retained buffer ${session.writer.sessionDir.name}")
+            if (session.writer.deleteSession()) {
+                Log.i(TAG, "released retained buffer ${session.writer.sessionDir}")
             }
         }.onFailure { Log.w(TAG, "retained cleanup failed: $it") }
     }
@@ -897,8 +894,8 @@ class TimeshiftController @Inject constructor(
         // teardown reads to its natural end instead of faulting.
         finished?.let { w ->
             runCatching {
-                if (w.sessionDir.deleteRecursively()) {
-                    Log.i(TAG, "released buffer ${w.sessionDir.name}")
+                if (w.deleteSession()) {
+                    Log.i(TAG, "released buffer ${w.sessionDir}")
                 }
             }.onFailure { Log.w(TAG, "session cleanup failed: $it") }
         }

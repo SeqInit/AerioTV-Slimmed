@@ -29,3 +29,15 @@
 # Ktor / SLF4J: optional logging backends are absent on Android.
 -dontwarn org.slf4j.**
 -dontwarn io.ktor.**
+
+# smbj (Live Rewind on an SMB share, core/timeshift/SmbTimeshiftVolume).
+# Its mbassador event bus finds @Handler methods (SMBClient, Connection,
+# Session: connection-closed / logged-off bookkeeping) by reflection; R8
+# would strip them as unused and the client would keep handing out dead
+# connections after a drop. mbassador itself instantiates by reflection too.
+-keep class net.engio.mbassy.** { *; }
+-keepclassmembers class com.hierynomus.smbj.** { @net.engio.mbassy.listener.Handler <methods>; }
+# SmbConfig probes this authenticator by name (Class.forName).
+-keepnames class com.hierynomus.smbj.auth.SpnegoAuthenticator$Factory
+-dontwarn net.engio.mbassy.**
+-dontwarn com.hierynomus.**

@@ -1,12 +1,7 @@
 package com.aeriotv.android.core.timeshift
 
-import android.content.Context
 import android.util.Log
-import dagger.hilt.android.qualifiers.ApplicationContext
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.io.RandomAccessFile
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -24,9 +19,10 @@ import javax.inject.Singleton
  *
  * Storage model (user spec, 2026-07-10):
  * - PERSISTENT app storage, not cache: sessions live under
- *   `<externalFilesDir>/LiveRewind/` and OUTLIVE the viewing session;
- *   a retention reaper deletes them after the configured age
- *   (1h/6h/.../custom). USB + network targets arrive in P3.
+ *   `<externalFilesDir>/LiveRewind/`, or under this device's own folder
+ *   on an SMB share when Settings > Live Rewind > Rewind Storage points
+ *   at one ([TimeshiftStorage], [TimeshiftVolume]); a retention reaper
+ *   deletes crash leftovers after the configured age.
  * - A max storage budget caps the total across sessions; oldest
  *   segments are evicted first.
  * - The rewind DEPTH (15/30/60/120 min) rings the ACTIVE session:
@@ -39,7 +35,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class TimeshiftBufferStore @Inject constructor(
-    @ApplicationContext private val context: Context,
+    private val storage: TimeshiftStorage,
 ) {
     companion object {
         private const val TAG = "TimeshiftBuffer"
@@ -55,49 +51,62 @@ class TimeshiftBufferStore @Inject constructor(
         fun sessionDirName(startedAtMs: Long) = "sess_$startedAtMs"
     }
 
-    val rootDir: File
-        get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "LiveRewind")
-
     /**
-     * Start a new buffer session for [channelId]. Prunes expired and
-     * over-budget data first so a long-running box converges instead
-     * of only growing.
+     * Start a new buffer session for [channelId] on the active volume
+     * (this device, or the SMB share from Settings; see [TimeshiftStorage]).
+     * Prunes expired and over-budget data on that volume first so a
+     * long-running box converges instead of only growing.
      */
-    fun startSession(
+    suspend fun startSession(
         channelId: String,
         channelName: String,
         depthMs: Long,
         retentionMs: Long,
-        budgetBytes: Long,
-        /** Session dirs the sweeps must not touch: live retained-channel
+        /** Session dir names the sweeps must not touch: live retained-channel
          *  buffers (Keep Recent Channels Live). Without this, the LRU
          *  budget pass eats the oldest retained channel's tail and the
          *  retention pruner can delete a quiet-but-live buffer outright. */
-        protectedDirs: Set<File> = emptySet(),
+        protectedDirs: Set<String> = emptySet(),
     ): TimeshiftWriter {
-        pruneExpired(retentionMs, protectedDirs)
-        enforceBudget(budgetBytes, protectedDirs)
+        val volume = storage.activeVolume()
+        pruneExpired(volume, retentionMs, protectedDirs)
+        val budgetBytes = freeSpaceBudgetBytes(volume)
+        enforceBudget(volume, budgetBytes, protectedDirs)
         val startedAt = System.currentTimeMillis()
-        val dir = File(rootDir, sessionDirName(startedAt))
-        dir.mkdirs()
+        val dir = sessionDirName(startedAt)
+        volume.mkdirs(dir)
         val meta = JSONObject()
             .put("channelId", channelId)
             .put("channelName", channelName)
             .put("startedAtMs", startedAt)
-        File(dir, META_FILE).writeText(meta.toString())
-        Log.i(TAG, "session start dir=${dir.name} channel=$channelName depthMs=$depthMs")
-        return TimeshiftWriter(dir, startedAt, depthMs, budgetBytes)
+        volume.writeText("$dir/$META_FILE", meta.toString())
+        Log.i(TAG, "session start dir=$dir on ${volume.description} channel=$channelName depthMs=$depthMs")
+        return TimeshiftWriter(volume, dir, startedAt, depthMs, budgetBytes)
+    }
+
+    /**
+     * Crash-recovery reaper (app start, controller start): retention and
+     * free-space budget on every volume in use. Each volume is swept on its
+     * own, so an unreachable share never blocks the local sweep.
+     */
+    fun sweep(retentionMs: Long) {
+        for (volume in storage.sweepVolumes()) {
+            runCatching {
+                pruneExpired(volume, retentionMs)
+                enforceBudget(volume, freeSpaceBudgetBytes(volume))
+            }.onFailure { Log.w(TAG, "sweep of ${volume.description} failed: $it") }
+        }
     }
 
     /** Delete whole sessions whose newest data is older than [retentionMs]. */
-    fun pruneExpired(retentionMs: Long, protectedDirs: Set<File> = emptySet()) {
+    private fun pruneExpired(volume: TimeshiftVolume, retentionMs: Long, protectedDirs: Set<String> = emptySet()) {
         val cutoff = System.currentTimeMillis() - retentionMs
-        rootDir.listFiles()?.forEach { dir ->
-            if (!dir.isDirectory || dir in protectedDirs) return@forEach
-            val newest = dir.listFiles()?.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
+        volume.list("").forEach { dir ->
+            if (!dir.isDirectory || dir.name in protectedDirs) return@forEach
+            val newest = volume.list(dir.name).maxOfOrNull { it.lastModified } ?: dir.lastModified
             if (newest < cutoff) {
                 Log.i(TAG, "retention prune ${dir.name}")
-                dir.deleteRecursively()
+                volume.deleteRecursively(dir.name)
             }
         }
     }
@@ -106,32 +115,29 @@ class TimeshiftBufferStore @Inject constructor(
      *  [protectedDirs] segments still COUNT toward the total (they are real
      *  bytes on the volume) but are never deleted here; each live writer's
      *  own depth ring and session budget bound their growth. */
-    fun enforceBudget(budgetBytes: Long, protectedDirs: Set<File> = emptySet()) {
+    private fun enforceBudget(volume: TimeshiftVolume, budgetBytes: Long, protectedDirs: Set<String> = emptySet()) {
         if (budgetBytes <= 0) return
-        val segs = rootDir.listFiles()
-            ?.filter { it.isDirectory }
-            ?.flatMap { d -> d.listFiles()?.filter { it.name.endsWith(".ts") }.orEmpty() }
-            ?.sortedBy { it.lastModified() }
-            ?: return
-        var total = segs.sumOf { it.length() }
-        for (f in segs) {
+        val dirs = volume.list("").filter { it.isDirectory }
+        val segs = dirs
+            .flatMap { d -> volume.list(d.name).filter { it.name.endsWith(".ts") }.map { d.name to it } }
+            .sortedBy { it.second.lastModified }
+        var total = segs.sumOf { it.second.size }
+        for ((dir, seg) in segs) {
             if (total <= budgetBytes) break
-            if (f.parentFile in protectedDirs) continue
-            total -= f.length()
-            f.delete()
+            if (dir in protectedDirs) continue
+            total -= seg.size
+            volume.delete("$dir/${seg.name}")
         }
         // Drop session dirs that lost all their segments.
-        rootDir.listFiles()?.forEach { dir ->
-            if (dir.isDirectory && dir !in protectedDirs &&
-                dir.listFiles()?.none { it.name.endsWith(".ts") } != false
-            ) {
-                dir.deleteRecursively()
+        for (d in dirs) {
+            if (d.name !in protectedDirs && volume.list(d.name).none { it.name.endsWith(".ts") }) {
+                volume.deleteRecursively(d.name)
             }
         }
     }
 
-    fun totalBytes(): Long =
-        rootDir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+    private fun totalBytes(volume: TimeshiftVolume): Long =
+        volume.list("").filter { it.isDirectory }.sumOf { d -> volume.list(d.name).sumOf { it.size } }
 
     /**
      * The Storage Limit SETTING was removed (user directive 2026-07-11:
@@ -142,25 +148,27 @@ class TimeshiftBufferStore @Inject constructor(
      * a small disk evicts oldest video instead of filling the device.
      * Recomputed at every session start and reaper pass; drift within a
      * single session is bounded and harmless (the mid-roll enforcement
-     * uses the value captured at session start).
+     * uses the value captured at session start). On a share, the usage is
+     * this device's folder only and the free space is the share's.
      */
-    fun freeSpaceBudgetBytes(): Long {
-        val usable = runCatching {
-            rootDir.apply { mkdirs() }.usableSpace
-        }.getOrDefault(0L)
-        return totalBytes() + (usable - FREE_SPACE_FLOOR_BYTES).coerceAtLeast(0L)
+    private fun freeSpaceBudgetBytes(volume: TimeshiftVolume): Long {
+        val usable = runCatching { volume.usableSpace() }.getOrDefault(0L)
+        return totalBytes(volume) + (usable - FREE_SPACE_FLOOR_BYTES).coerceAtLeast(0L)
     }
 }
 
 /**
- * Index of one session's segments. Kept in memory by the writer and
- * re-derivable from the filesystem by readers: segment file names embed
- * their start wall-clock ms (`seg_<startWallMs>.ts`), so a reader can
- * map a wall time to (segment, byte offset) with only a directory
- * listing plus proportional interpolation inside the segment.
+ * One segment of a session, as the writer's in-memory index reports it
+ * ([TimeshiftWriter.segments]). Segment file names embed their start
+ * wall-clock ms (`seg_<startWallMs>.ts`), so a reader maps a wall time to
+ * (segment, byte offset) by proportional interpolation inside the segment.
+ * The index, not a directory listing, is the source of truth: the writer is
+ * the only thing that adds or evicts segments in its session, and on an SMB
+ * share a listing per read would be a network round trip.
  */
 data class TimeshiftSegment(
-    val file: File,
+    /** File name inside the session directory. */
+    val name: String,
     val startWallMs: Long,
     /** End wall time; for the segment being written this is "now". */
     val endWallMs: Long,
@@ -259,7 +267,10 @@ private const val WRITE_SLOTS = 256
  * crashing the audio sink (GH #65).
  */
 class TimeshiftWriter(
-    val sessionDir: File,
+    /** Where this session's segments live; fixed for the session's life. */
+    val volume: TimeshiftVolume,
+    /** Session directory, relative to [volume]'s root. */
+    val sessionDir: String,
     val sessionStartMs: Long,
     private val depthMs: Long,
     private val budgetBytes: Long = Long.MAX_VALUE,
@@ -270,8 +281,14 @@ class TimeshiftWriter(
      *  budget long before the next session-start sweep runs). */
     private var sessionBytes = 0L
     private val lock = Any()
-    private var current: RandomAccessFile? = null
-    private var currentFile: File? = null
+    private var current: VolumeSink? = null
+    private var currentRec: SegRec? = null
+    /** Segments on the volume, oldest first; guarded by itself. Readers
+     *  snapshot it through [segments]. */
+    private class SegRec(val name: String, val startWallMs: Long) {
+        @Volatile var bytes = 0L
+    }
+    private val segRecs = ArrayList<SegRec>()
     private var currentStartWallMs = 0L
     private var currentBytes = 0L
     /** Carry buffer so segment cuts always land on 188-byte packet boundaries. */
@@ -566,7 +583,7 @@ class TimeshiftWriter(
         if (pendingGap) {
             pendingGap = false
             pendingDiscFlag = true
-            currentFile?.name?.let { name ->
+            currentRec?.name?.let { name ->
                 val gap = TimeshiftGap(name, currentBytes, now)
                 synchronized(gapList) { gapList.addLast(gap) }
                 Log.i("TimeshiftBuffer", "gap marker at $name+$currentBytes")
@@ -598,6 +615,9 @@ class TimeshiftWriter(
         }
         current?.write(buf, from, len)
         currentBytes += len
+        // Published only after the bytes are on the volume, so a reader
+        // never seeks past what it can read.
+        currentRec?.bytes = currentBytes
         headWallMs = now
     }
 
@@ -823,61 +843,60 @@ class TimeshiftWriter(
 
     private fun rollSegment(now: Long) {
         current?.close()
-        val f = File(sessionDir, "seg_$now.ts")
-        current = RandomAccessFile(f, "rw")
-        currentFile = f
+        val rec = SegRec("seg_$now.ts", now)
+        current = volume.openAppend("$sessionDir/${rec.name}")
+        currentRec = rec
         currentStartWallMs = now
         currentBytes = 0
         // Ring: drop segments older than the rewind depth, then keep
         // evicting oldest-first while the session exceeds the storage
         // budget (depth x bitrate can outgrow the budget mid-session).
+        // The new segment itself is never evicted.
         val cutoff = now - depthMs
-        val segs = sessionDir.listFiles()
-            ?.filter { it.name.startsWith("seg_") && it.name.endsWith(".ts") }
-            ?.sortedBy { it.name.removePrefix("seg_").removeSuffix(".ts").toLongOrNull() ?: 0L }
-            .orEmpty()
-        var total = segs.sumOf { it.length() }
-        var dropped = 0
-        for (seg in segs) {
-            val start = seg.name.removePrefix("seg_").removeSuffix(".ts").toLongOrNull() ?: continue
-            // A segment covers [start, start+SEGMENT_MS); depth-evict only
-            // when its END is past the cutoff so the window never shrinks
-            // below the configured depth. Budget-evict regardless of age.
-            val pastDepth = start + TimeshiftBufferStore.SEGMENT_MS < cutoff
-            val overBudget = total > budgetBytes && dropped < segs.size - 1
-            if (pastDepth || overBudget) {
-                total -= seg.length()
-                dropped++
-                seg.delete()
-                // GH #65: markers for evicted segments are dead weight.
-                synchronized(gapList) { gapList.removeAll { it.segName == seg.name } }
-            } else if (!pastDepth && total <= budgetBytes) {
-                break
+        val evicted = ArrayList<SegRec>()
+        synchronized(segRecs) {
+            segRecs.add(rec)
+            var total = segRecs.sumOf { it.bytes }
+            val it = segRecs.iterator()
+            while (it.hasNext()) {
+                val seg = it.next()
+                if (seg === rec) break
+                // A segment covers [start, start+SEGMENT_MS); depth-evict only
+                // when its END is past the cutoff so the window never shrinks
+                // below the configured depth. Budget-evict regardless of age.
+                val pastDepth = seg.startWallMs + TimeshiftBufferStore.SEGMENT_MS < cutoff
+                if (!pastDepth && total <= budgetBytes) break
+                total -= seg.bytes
+                it.remove()
+                evicted += seg
             }
+            sessionBytes = total
         }
-        sessionBytes = total
+        // Out of the index first, then off the volume (outside the lock, so
+        // a reader is never held up by a network delete).
+        for (seg in evicted) {
+            volume.delete("$sessionDir/${seg.name}")
+            // GH #65: markers for evicted segments are dead weight.
+            synchronized(gapList) { gapList.removeAll { it.segName == seg.name } }
+        }
         tailWallMs = segments().firstOrNull()?.startWallMs ?: now
     }
 
-    /** Snapshot of on-disk segments, oldest first. */
-    fun segments(): List<TimeshiftSegment> {
-        val files = sessionDir.listFiles()
-            ?.filter { it.name.startsWith("seg_") && it.name.endsWith(".ts") }
-            ?.sortedBy { it.name.removePrefix("seg_").removeSuffix(".ts").toLongOrNull() ?: 0L }
-            ?: emptyList()
-        return files.mapIndexed { i, f ->
-            val start = f.name.removePrefix("seg_").removeSuffix(".ts").toLongOrNull() ?: 0L
-            val end = files.getOrNull(i + 1)
-                ?.name?.removePrefix("seg_")?.removeSuffix(".ts")?.toLongOrNull()
-                ?: headWallMs
-            TimeshiftSegment(f, start, end, f.length())
+    /** Snapshot of the session's segments, oldest first. */
+    fun segments(): List<TimeshiftSegment> = synchronized(segRecs) {
+        segRecs.mapIndexed { i, r ->
+            TimeshiftSegment(r.name, r.startWallMs, segRecs.getOrNull(i + 1)?.startWallMs ?: headWallMs, r.bytes)
         }
     }
+
+    /** Removes the session's directory. Readers racing this see an evicted
+     *  segment (local: their open descriptor keeps reading to its end). */
+    fun deleteSession(): Boolean = volume.deleteRecursively(sessionDir)
 
     fun close() {
         val dropped = droppedChunks.get()
         if (dropped > 0) {
-            Log.w("TimeshiftBuffer", "session ${sessionDir.name} dropped $dropped chunk(s)")
+            Log.w("TimeshiftBuffer", "session $sessionDir dropped $dropped chunk(s)")
         }
         // Flush pending writes, then close the file on the writer thread
         // so we never truncate a chunk mid-write. Submitted directly:

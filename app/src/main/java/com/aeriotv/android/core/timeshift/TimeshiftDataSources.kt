@@ -10,7 +10,6 @@ import androidx.media3.datasource.TransferListener
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
-import java.io.RandomAccessFile
 
 /**
  * Live Rewind: tee wrapper around the live HTTP [DataSource]. Forwards
@@ -223,7 +222,7 @@ class TimeshiftDataSource(
     private var writer: TimeshiftWriter? = null
     private var segments: List<TimeshiftSegment> = emptyList()
     private var segIndex = 0
-    private var raf: RandomAccessFile? = null
+    private var src: VolumeSource? = null
     private var uri: Uri? = null
     private var opened = false
     /** GH #65: gap markers at or before this position in [resumeSeg]
@@ -245,11 +244,11 @@ class TimeshiftDataSource(
         val atSeg = dataSpec.uri.getQueryParameter("atSeg")
         val atOff = dataSpec.uri.getQueryParameter("atOff")?.toLongOrNull()
         if (atSeg != null && atOff != null) {
-            val idx = segments.indexOfFirst { it.file.name == atSeg }
+            val idx = segments.indexOfFirst { it.name == atSeg }
             if (idx >= 0) {
                 resumeSeg = atSeg
                 resumeOff = atOff
-                raf = openSegmentAt(idx, atOff + dataSpec.position)
+                src = openSegmentAt(idx, atOff + dataSpec.position)
                 opened = true
                 return C.LENGTH_UNSET.toLong()
             }
@@ -271,23 +270,22 @@ class TimeshiftDataSource(
         // stream (ExoPlayer uses it after internal retries).
         byteOffset += dataSpec.position
 
-        raf = openSegmentAt(segIndex, byteOffset)
+        src = openSegmentAt(segIndex, byteOffset)
         opened = true
         return C.LENGTH_UNSET.toLong()
     }
 
-    private fun openSegmentAt(index: Int, offset: Long): RandomAccessFile {
+    private fun openSegmentAt(index: Int, offset: Long): VolumeSource {
         var i = index
         var remaining = offset
+        val w = writer ?: throw IOException("buffer gone")
         while (true) {
             val seg = segments.getOrNull(i) ?: throw IOException("timeshift offset past head")
-            if (!seg.file.exists()) throw IOException("timeshift segment evicted")
-            val len = seg.file.length()
+            val len = seg.bytes
             if (remaining < len || (i == segments.size - 1)) {
                 segIndex = i
-                val r = RandomAccessFile(seg.file, "r")
-                r.seek(remaining.coerceAtMost(len))
-                return r
+                // Throws "segment evicted" when the ring already removed it.
+                return w.volume.openRead("${w.sessionDir}/${seg.name}", remaining.coerceAtMost(len))
             }
             remaining -= len
             i++
@@ -305,9 +303,9 @@ class TimeshiftDataSource(
             // gap. Feeding straight through was the AudioSink
             // UnexpectedDiscontinuityException in Destro706's logs.
             var len = length
-            val curName = segments.getOrNull(segIndex)?.file?.name
+            val curName = segments.getOrNull(segIndex)?.name
             if (curName != null) {
-                val pos = raf?.filePointer ?: 0L
+                val pos = src?.position ?: 0L
                 val gap = w.gaps()
                     .filter {
                         it.segName == curName && it.byteOffset >= pos &&
@@ -323,7 +321,7 @@ class TimeshiftDataSource(
                     len = minOf(length.toLong(), gap.byteOffset - pos).toInt()
                 }
             }
-            val n = raf?.read(buffer, offset, len) ?: -1
+            val n = src?.read(buffer, offset, len) ?: -1
             if (n > 0) return n
 
             // Current segment exhausted: advance if a newer one exists.
@@ -331,23 +329,23 @@ class TimeshiftDataSource(
             if (fresh.isNotEmpty()) {
                 // Re-resolve our position in the fresh list by file name
                 // (the list shifts as the ring evicts old segments).
-                val currentName = segments.getOrNull(segIndex)?.file?.name
-                val freshIdx = fresh.indexOfFirst { it.file.name == currentName }
+                val currentName = segments.getOrNull(segIndex)?.name
+                val freshIdx = fresh.indexOfFirst { it.name == currentName }
                 if (freshIdx == -1 && currentName != null) {
                     throw IOException("timeshift segment evicted during read")
                 }
                 if (freshIdx in 0 until fresh.size - 1) {
                     segments = fresh
                     segIndex = freshIdx + 1
-                    raf?.close()
-                    raf = RandomAccessFile(segments[segIndex].file, "r")
+                    src?.close()
+                    src = w.volume.openRead("${w.sessionDir}/${segments[segIndex].name}", 0L)
                     continue
                 }
                 segments = fresh
             }
 
             // At the write head: the writer may append more to THIS file
-            // (RandomAccessFile sees growth live) or roll a new segment.
+            // (both volumes see growth on the next read) or roll a new segment.
             if (w.closed) throw EOFException()
             if (waits++ > 300) throw IOException("timeshift stalled at head")
             try {
@@ -359,11 +357,11 @@ class TimeshiftDataSource(
         }
     }
 
-    override fun addTransferListener(transferListener: TransferListener) { /* local reads */ }
+    override fun addTransferListener(transferListener: TransferListener) { /* buffer reads */ }
     override fun getUri(): Uri? = uri
     override fun close() {
         opened = false
-        raf?.close()
-        raf = null
+        src?.close()
+        src = null
     }
 }

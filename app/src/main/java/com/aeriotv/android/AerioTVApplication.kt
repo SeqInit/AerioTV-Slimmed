@@ -200,11 +200,12 @@ class AerioTVApplication : Application(), Configuration.Provider, SingletonImage
         // touches it, so a launch where the user never tunes a channel
         // would otherwise leave yesterday's buffers on disk.
         appScope.launch {
+            // Local storage only at launch (the share connects on the first
+            // session, whose start sweeps it).
             runCatching {
-                timeshiftStore.pruneExpired(
+                timeshiftStore.sweep(
                     com.aeriotv.android.core.timeshift.TimeshiftController.FIXED_RETENTION_MS,
                 )
-                timeshiftStore.enforceBudget(timeshiftStore.freeSpaceBudgetBytes())
             }
         }
         // libmpv is gone (task #67). Media3's ExoPlayer + MediaCodec

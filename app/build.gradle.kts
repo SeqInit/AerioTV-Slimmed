@@ -166,6 +166,8 @@ dependencies {
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.kotlinx.json)
     implementation(libs.kotlinx.serialization.json)
+    // Live Rewind on an SMB share (core/timeshift/SmbTimeshiftVolume): SMB2/3 client.
+    implementation(libs.smbj)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

@@ -32,6 +32,7 @@ class SettingsViewModel @Inject constructor(
     private val prefs: AppPreferences,
     private val tmdb: TMDBService,
     private val playlistRepository: com.aeriotv.android.core.data.repository.PlaylistRepository,
+    private val timeshiftStorage: com.aeriotv.android.core.timeshift.TimeshiftStorage,
 ) : ViewModel() {
 
     // Appearance
@@ -303,6 +304,17 @@ class SettingsViewModel @Inject constructor(
     fun setLiveRewindKeepCount(value: Int) {
         viewModelScope.launch { prefs.setLiveRewindKeepCount(value) }
     }
+
+    // Live Rewind > Rewind Storage: SMB share (device-local settings).
+    val liveRewindSmb: Flow<com.aeriotv.android.core.timeshift.SmbSettings> = prefs.liveRewindSmb
+    fun setLiveRewindSmb(value: com.aeriotv.android.core.timeshift.SmbSettings) {
+        viewModelScope.launch { prefs.setLiveRewindSmb(value) }
+    }
+    /** This device's folder name on the share. */
+    val liveRewindDeviceFolder: String get() = timeshiftStorage.deviceFolder
+    /** Connects with [value] and writes a probe file; the folder path or the error. */
+    suspend fun testLiveRewindSmb(value: com.aeriotv.android.core.timeshift.SmbSettings): Result<String> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { timeshiftStorage.test(value) }
 
     // Skip Intervals (Logan 2026-09-14): global skip back / forward seconds.
     val skipBackSeconds: Flow<Int> = prefs.skipBackSeconds
