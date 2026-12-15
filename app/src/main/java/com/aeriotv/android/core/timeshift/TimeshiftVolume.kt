@@ -46,7 +46,12 @@ data class VolumeEntry(
 )
 
 interface VolumeSink : Closeable {
+    /** Appends. A volume may batch these: readers see the bytes after
+     *  [flush] or [close] (the share batches; local storage doesn't). */
     fun write(buf: ByteArray, off: Int, len: Int)
+
+    /** Makes everything written so far readable. */
+    fun flush() {}
 }
 
 interface VolumeSource : Closeable {

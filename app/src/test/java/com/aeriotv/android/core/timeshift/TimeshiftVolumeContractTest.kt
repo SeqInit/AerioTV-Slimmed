@@ -57,15 +57,17 @@ class TimeshiftVolumeContractTest {
         assertTrue(v.list("").any { it.name == "sess_1" && it.isDirectory })
         v.writeText("sess_1/meta.json", "{}")
 
-        // Append while a reader follows the growing segment.
+        // Append while a reader follows the growing segment (visible after flush).
         val first = bytes(1000, 1)
         val more = bytes(500, 2)
         v.openAppend("sess_1/seg_1.ts").use { sink ->
             sink.write(first, 0, first.size)
+            sink.flush()
             v.openRead("sess_1/seg_1.ts", 0).use { src ->
                 assertArrayEquals(first, readAll(src, 1000))
                 assertEquals(-1, src.read(ByteArray(10), 0, 10)) // at the head: no data yet
                 sink.write(more, 0, more.size)
+                sink.flush()
                 assertArrayEquals(more, readAll(src, 500)) // growth is visible to the same reader
                 assertEquals(1500L, src.position)
             }

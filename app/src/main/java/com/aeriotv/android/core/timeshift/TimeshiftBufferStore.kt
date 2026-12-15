@@ -890,8 +890,19 @@ class TimeshiftWriter(
     }
 
     /** Removes the session's directory. Readers racing this see an evicted
-     *  segment (local: their open descriptor keeps reading to its end). */
-    fun deleteSession(): Boolean = volume.deleteRecursively(sessionDir)
+     *  segment (local: their open descriptor keeps reading to its end).
+     *
+     *  After [close], waits for the writer thread to finish its queued
+     *  writes and close the open segment first. Locally a delete under a
+     *  live descriptor is harmless; on an SMB share the queued writes then
+     *  failed against a deleted file and the folder could not be removed
+     *  while the handle was open. */
+    fun deleteSession(): Boolean {
+        if (executor.isShutdown) {
+            runCatching { executor.awaitTermination(5, TimeUnit.SECONDS) }
+        }
+        return volume.deleteRecursively(sessionDir)
+    }
 
     fun close() {
         val dropped = droppedChunks.get()
@@ -905,9 +916,12 @@ class TimeshiftWriter(
         executor.shutdown()
     }
 
+    /** Never throws: it runs on the writer's executor, where an uncaught
+     *  exception kills the process, including from writeChunk's own
+     *  failure path (a share that dropped fails the close as well). */
     private fun closeLocked() {
         closed = true
-        current?.close()
+        current?.let { sink -> runCatching { sink.close() }.onFailure { Log.w("TimeshiftBuffer", "segment close failed: $it") } }
         current = null
     }
 }

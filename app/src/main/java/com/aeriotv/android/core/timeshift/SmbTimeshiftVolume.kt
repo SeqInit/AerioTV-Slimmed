@@ -45,6 +45,12 @@ data class SmbSettings(
  * reader and the sweeps can use this concurrently. A dropped connection
  * fails the calls; the session's writer closes (its existing write-failure
  * path) and the next session reconnects through [TimeshiftStorage].
+ *
+ * smbj reports failures as unchecked exceptions (SMBApiException and other
+ * SMBRuntimeExceptions). Every call here rethrows them as IOException, the
+ * failure the writer, the reader and Media3 already handle: one leaking
+ * out of the writer's executor thread was uncaught and killed the app
+ * (0.6.6 field report: crash after switching Live Rewind to the share).
  */
 class SmbTimeshiftVolume private constructor(
     private val client: SMBClient,
@@ -59,6 +65,18 @@ class SmbTimeshiftVolume private constructor(
     companion object {
         const val APP_FOLDER = "AerioTV\\LiveRewind"
         private const val READ_AHEAD = 256 * 1024
+
+        /**
+         * Segment writes are batched up to this many bytes or [FLUSH_MS],
+         * whichever comes first. The live tee hands over a few KB at a time;
+         * sent as-is that was dozens of synchronous network round trips a
+         * second (each also signed by smbj in software), which starved the
+         * box and backed up the tee's admission queue into playback stalls
+         * (0.6.6 field report). The reader only lags the head by up to one
+         * batch, and it is never AT the head: rewind and pause read the past.
+         */
+        private const val FLUSH_BYTES = 1024 * 1024
+        private const val FLUSH_MS = 1_000L
 
         /** Connects, authenticates and creates this device's folder. Throws on any failure. */
         fun connect(settings: SmbSettings, deviceFolder: String): SmbTimeshiftVolume {
@@ -105,10 +123,21 @@ class SmbTimeshiftVolume private constructor(
     private fun p(path: String): String =
         if (path.isEmpty()) rootPath else rootPath + "\\" + path.replace('/', '\\')
 
+    /** Runs [block], rethrowing smbj's unchecked failures as IOException. */
+    private inline fun <T> io(what: String, block: () -> T): T = try {
+        block()
+    } catch (e: IOException) {
+        throw e
+    } catch (e: RuntimeException) {
+        throw IOException("$what failed: ${(e as? SMBApiException)?.status ?: e.message}", e)
+    }
+
     private fun notFound(e: SMBApiException) = e.status == NtStatus.STATUS_OBJECT_NAME_NOT_FOUND ||
         e.status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND || e.status == NtStatus.STATUS_NO_SUCH_FILE
 
-    override fun list(dir: String): List<VolumeEntry> = try {
+    override fun list(dir: String): List<VolumeEntry> = io("list $dir") { listOrEmpty(dir) }
+
+    private fun listOrEmpty(dir: String): List<VolumeEntry> = try {
         diskShare.list(p(dir))
             .filter { it.fileName != "." && it.fileName != ".." }
             .map {
@@ -123,7 +152,7 @@ class SmbTimeshiftVolume private constructor(
         if (notFound(e)) emptyList() else throw e
     }
 
-    override fun mkdirs(dir: String) {
+    override fun mkdirs(dir: String) = io("mkdir $dir") {
         var path = ""
         for (part in p(dir).split('\\').filter { it.isNotEmpty() }) {
             path = if (path.isEmpty()) part else "$path\\$part"
@@ -141,20 +170,53 @@ class SmbTimeshiftVolume private constructor(
     private fun open(path: String, access: AccessMask, disposition: SMB2CreateDisposition) =
         diskShare.openFile(p(path), setOf(access), null, SMB2ShareAccess.ALL, disposition, null)
 
-    override fun writeText(path: String, text: String) {
+    override fun writeText(path: String, text: String) = io("write $path") {
         open(path, AccessMask.GENERIC_WRITE, SMB2CreateDisposition.FILE_OVERWRITE_IF).use {
             it.write(text.toByteArray(Charsets.UTF_8), 0L)
         }
+        Unit
     }
 
     override fun openAppend(path: String): VolumeSink {
-        val file = open(path, AccessMask.GENERIC_WRITE, SMB2CreateDisposition.FILE_OVERWRITE_IF)
+        val file = io("create $path") {
+            open(path, AccessMask.GENERIC_WRITE, SMB2CreateDisposition.FILE_OVERWRITE_IF)
+        }
         return object : VolumeSink {
+            private val pending = ByteArray(FLUSH_BYTES)
+            private var pendingLen = 0
             private var offset = 0L
+            private var lastFlushMs = System.currentTimeMillis()
+
             override fun write(buf: ByteArray, off: Int, len: Int) {
-                offset += file.write(buf, offset, off, len)
+                var p = off
+                var left = len
+                while (left > 0) {
+                    val n = minOf(left, pending.size - pendingLen)
+                    System.arraycopy(buf, p, pending, pendingLen, n)
+                    pendingLen += n
+                    p += n
+                    left -= n
+                    if (pendingLen == pending.size) flush()
+                }
+                if (pendingLen > 0 && System.currentTimeMillis() - lastFlushMs >= FLUSH_MS) flush()
             }
-            override fun close() = file.close()
+
+            override fun flush() {
+                if (pendingLen > 0) {
+                    io("write $path") { offset += file.write(pending, offset, 0, pendingLen) }
+                    pendingLen = 0
+                }
+                lastFlushMs = System.currentTimeMillis()
+            }
+
+            /** Flushes the tail, and closes the handle even when that fails. */
+            override fun close() {
+                try {
+                    flush()
+                } finally {
+                    runCatching { file.close() }
+                }
+            }
         }
     }
 
@@ -163,6 +225,8 @@ class SmbTimeshiftVolume private constructor(
             open(path, AccessMask.GENERIC_READ, SMB2CreateDisposition.FILE_OPEN)
         } catch (e: SMBApiException) {
             throw IOException(if (notFound(e)) "timeshift segment evicted" else "timeshift read failed: ${e.status}", e)
+        } catch (e: RuntimeException) {
+            throw IOException("timeshift read failed", e)
         }
         // Read-ahead: ExoPlayer asks for small reads and every SMB read is a
         // network round trip. An end-of-file is never cached, so bytes the
@@ -192,13 +256,15 @@ class SmbTimeshiftVolume private constructor(
                 return n
             }
 
-            override fun close() = file.close()
+            override fun close() {
+                runCatching { file.close() }
+            }
         }
     }
 
     override fun delete(path: String): Boolean = try {
         diskShare.rm(p(path)); true
-    } catch (e: SMBApiException) {
+    } catch (e: RuntimeException) {
         false
     }
 
@@ -206,9 +272,11 @@ class SmbTimeshiftVolume private constructor(
         diskShare.rmdir(p(dir), true); true
     } catch (e: SMBApiException) {
         notFound(e)
+    } catch (e: RuntimeException) {
+        false
     }
 
-    override fun usableSpace(): Long = diskShare.shareInformation.callerFreeSpace
+    override fun usableSpace(): Long = io("free space") { diskShare.shareInformation.callerFreeSpace }
 
     override fun close() {
         runCatching { diskShare.close() }
