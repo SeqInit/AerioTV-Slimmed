@@ -4,6 +4,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Search
@@ -61,6 +63,14 @@ enum class AppTab(
         // Control-a-TV button once the bar minimized (Logan 2026-09-09).
         iconSelected = Icons.Filled.RadioButtonChecked,
         iconUnselected = Icons.Outlined.RadioButtonChecked,
+    ),
+    /** Programme reminders (ANDROID): listed and managed like DVR recordings.
+     *  Shown once at least one reminder exists (see visibleTabs). */
+    Reminders(
+        id = "reminders",
+        label = "Reminders",
+        iconSelected = Icons.Filled.Notifications,
+        iconUnselected = Icons.Outlined.Notifications,
     ),
     OnDemand(
         id = "ondemand",

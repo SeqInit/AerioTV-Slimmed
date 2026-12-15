@@ -14,6 +14,10 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Fires when an AlarmManager-scheduled reminder hits its trigger time.
@@ -29,23 +33,23 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
     @InstallIn(SingletonComponent::class)
     interface ReminderReceiverEntryPoint {
         fun reminderBannerBus(): ReminderBannerBus
+        fun reminderScheduler(): ReminderScheduler
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        val title = intent.getStringExtra(EXTRA_TITLE) ?: return
-        val channelName = intent.getStringExtra(EXTRA_CHANNEL_NAME).orEmpty()
-        val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID).orEmpty()
         val key = intent.getStringExtra(EXTRA_REMINDER_KEY) ?: return
-
-        // Foreground -> in-app banner; background -> system notification.
-        val bus = EntryPointAccessors
+        val entryPoint = EntryPointAccessors
             .fromApplication(context.applicationContext, ReminderReceiverEntryPoint::class.java)
-            .reminderBannerBus()
-        if (bus.isForeground) {
-            bus.post(
+        val scope = intent.getStringExtra(EXTRA_PROFILE_SCOPE)
+        if (scope == null) {
+            // Debug Test Reminder (and alarms armed by builds before the
+            // scheduler, which re-arms over them on start): extras only.
+            val title = intent.getStringExtra(EXTRA_TITLE) ?: return
+            show(
+                context, entryPoint.reminderBannerBus(),
                 ReminderBannerData(
-                    channelId = channelId,
-                    channelName = channelName,
+                    channelId = intent.getStringExtra(EXTRA_CHANNEL_ID).orEmpty(),
+                    channelName = intent.getStringExtra(EXTRA_CHANNEL_NAME).orEmpty(),
                     programTitle = title,
                     reminderKey = key,
                     startMillis = intent.getLongExtra(EXTRA_START_MILLIS, 0L).takeIf { it > 0L },
@@ -54,6 +58,40 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
             )
             return
         }
+        val pending = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val row = entryPoint.reminderScheduler().onFired(key, scope) ?: return@launch
+                show(
+                    context, entryPoint.reminderBannerBus(),
+                    ReminderBannerData(
+                        channelId = row.channelId,
+                        channelName = row.channelName,
+                        programTitle = row.programTitle,
+                        reminderKey = row.reminderKey,
+                        // Always carried: a weekly row has already moved on to
+                        // next week, so the banner's Record can't read it back.
+                        startMillis = row.startMillis,
+                        endMillis = row.endMillis,
+                    ),
+                )
+            } catch (t: Throwable) {
+                android.util.Log.w("ReminderReceiver", "reminder $key failed", t)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    /** Foreground -> in-app banner; background -> system notification. */
+    private fun show(context: Context, bus: ReminderBannerBus, data: ReminderBannerData) {
+        if (bus.isForeground) {
+            bus.post(data)
+            return
+        }
+        val title = data.programTitle
+        val channelName = data.channelName
+        val key = data.reminderKey
 
         ensureChannel(context)
 
@@ -70,7 +108,8 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
             .setContentTitle(title)
             .setContentText("Starting soon on $channelName")
             .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setContentIntent(pendingTap)
             .build()
 
@@ -81,11 +120,16 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
     private fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val mgr = context.getSystemService(NotificationManager::class.java)
+        // The first channel was IMPORTANCE_DEFAULT, which on Google TV only
+        // files the reminder in the notification panel without popping up.
+        // A channel's importance can't be raised after creation, so the
+        // reminders moved to a new HIGH channel and the old one goes.
+        mgr.deleteNotificationChannel(LEGACY_CHANNEL_ID)
         if (mgr.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
             "Programme reminders",
-            NotificationManager.IMPORTANCE_DEFAULT,
+            NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "Heads-up when a programme you set a reminder on is about to start."
             setShowBadge(true)
@@ -98,10 +142,12 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
         const val EXTRA_CHANNEL_NAME = "extra_channel"
         const val EXTRA_CHANNEL_ID = "extra_channel_id"
         const val EXTRA_REMINDER_KEY = "extra_key"
-        // Optional programme window. Real alarms omit it (the banner reads the
-        // reminder's Room row); the debug test reminder has no row and sends it.
+        /** The reminder row's profile scope; present on every scheduler alarm. */
+        const val EXTRA_PROFILE_SCOPE = "extra_profile_scope"
+        // Programme window. The banner uses it in preference to the Room row.
         const val EXTRA_START_MILLIS = "extra_start_millis"
         const val EXTRA_END_MILLIS = "extra_end_millis"
-        private const val CHANNEL_ID = "aeriotv_reminders"
+        private const val CHANNEL_ID = "aeriotv_reminders_high"
+        private const val LEGACY_CHANNEL_ID = "aeriotv_reminders"
     }
 }

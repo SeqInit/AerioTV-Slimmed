@@ -117,6 +117,10 @@ fun GuideGrid(
     recordingWindows: Map<Int, List<LongRange>>,
     onPlay: (M3UChannel, EPGProgramme) -> Unit,
     onOpenMenu: (M3UChannel, EPGProgramme) -> Unit,
+    /** Programme reminders: their cells carry an R badge. */
+    reminderIndex: com.aeriotv.android.feature.reminders.ReminderIndex = com.aeriotv.android.feature.reminders.ReminderIndex.Empty,
+    /** The channel playing now (corner mini player): its rail cell is outlined. */
+    playingChannelId: String? = null,
     /** UP at the top row; return true if focus was taken. */
     onLeaveTop: () -> Boolean,
     /** Remote map lookup for a slot (Select, Left, Right, their holds, media keys); already resolved for the group selector. */
@@ -632,6 +636,8 @@ fun GuideGrid(
                     compact = compact,
                     isFavorite = rows.channel(row).id in favoriteIds,
                     recordingWindows = rows.channel(row).dispatcharrChannelId?.let { recordingWindows[it] } ?: emptyList(),
+                    channelReminders = reminderIndex.forChannel(rows.channel(row).name),
+                    isPlaying = playingChannelId != null && rows.channel(row).id == playingChannelId,
                     textMeasurer = textMeasurer,
                     onPlay = onPlay,
                     onOpenMenu = onOpenMenu,
@@ -777,6 +783,10 @@ private fun GridRow(
     isFavorite: Boolean,
     recordingWindows: List<LongRange>,
     textMeasurer: androidx.compose.ui.text.TextMeasurer,
+    /** This channel's reminders (usually empty): R badge on the cells they cover. */
+    channelReminders: List<com.aeriotv.android.core.data.db.entity.ReminderEntity> = emptyList(),
+    /** The channel playing now: accent outline round the rail cell. */
+    isPlaying: Boolean = false,
     onPlay: (M3UChannel, EPGProgramme) -> Unit,
     onOpenMenu: (M3UChannel, EPGProgramme) -> Unit,
     onTapFocus: (Int, EPGProgramme) -> Unit,
@@ -843,6 +853,11 @@ private fun GridRow(
     val isKept = channel.id in com.aeriotv.android.feature.livetv.LocalRetainedChannelIds.current
     val keptLabel = remember(textMeasurer) {
         textMeasurer.measure("KEPT", style = TextStyle(color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+    }
+    // Reminder badge: a white R on an accent chip in the cell's top-right
+    // corner (left of the record dot when both apply).
+    val reminderLabel = remember(textMeasurer) {
+        textMeasurer.measure("R", style = TextStyle(color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold), maxLines = 1)
     }
     // Appearance > "Rounded corners in Guide view" (default OFF). The rail is
     // the ONLY surface this flag covers; every card surface reads the List
@@ -1212,6 +1227,18 @@ private fun GridRow(
                 }
             }
         }
+        if (isPlaying) {
+            // Now-playing channel: accent outline inside the rail cell, so
+            // it reads apart from the white focus ring on program cells.
+            val bw = 2.dp.toPx()
+            drawRoundRect(
+                accent,
+                topLeft = Offset(bw / 2, bw / 2),
+                size = Size(railWidthPx - bw, size.height - 1f - bw),
+                cornerRadius = if (roundedArtwork) CornerRadius(GUIDE_RAIL_CORNER.toPx()) else CornerRadius.Zero,
+                style = Stroke(width = bw),
+            )
+        }
         // Neutral hairlines (tvOS: the app background shows through a 1 pt
         // gap; accent-tinted rules read as heavy borders, Logan 2026-09-10).
         // Phone / tablet: Apple iOS rail rule, accentPrimary 0.20.
@@ -1464,6 +1491,21 @@ private fun GridRow(
                         }
                         if (recording) {
                             drawCircle(NOW_RED, radius = 4.dp.toPx(), center = Offset(x0 + w - 10.dp.toPx(), 10.dp.toPx()))
+                        }
+                        val reminded = !cell.isPlaceholder && channelReminders.isNotEmpty() &&
+                            com.aeriotv.android.feature.reminders.ReminderIndex.find(channelReminders, cell.title, cell.startMillis) != null
+                        if (reminded) {
+                            val chip = 12.dp.toPx()
+                            val right = x0 + w - (if (recording) 18.dp.toPx() else 4.dp.toPx())
+                            val top = 4.dp.toPx()
+                            drawRoundRect(accent, topLeft = Offset(right - chip, top), size = Size(chip, chip), cornerRadius = CornerRadius(3.dp.toPx()))
+                            drawText(
+                                reminderLabel,
+                                topLeft = Offset(
+                                    right - chip + (chip - reminderLabel.size.width) / 2f,
+                                    top + (chip - reminderLabel.size.height) / 2f,
+                                ),
+                            )
                         }
                     }
                 }

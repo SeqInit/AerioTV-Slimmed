@@ -1,9 +1,6 @@
 package com.aeriotv.android.core.sync.dsync
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -32,7 +29,6 @@ import com.aeriotv.android.core.profiles.effectiveRole
 import com.aeriotv.android.core.profiles.ProfilePinStore
 import com.aeriotv.android.core.profiles.ProfileScope
 import com.aeriotv.android.core.profiles.ProfileStore
-import com.aeriotv.android.feature.reminders.ReminderBroadcastReceiver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
 import javax.inject.Inject
@@ -82,6 +78,7 @@ class DispatcharrSyncManager @Inject constructor(
     private val favoriteDao: FavoriteChannelDao,
     private val watchProgressDao: WatchProgressDao,
     private val reminderDao: ReminderDao,
+    private val reminderScheduler: com.aeriotv.android.feature.reminders.ReminderScheduler,
     private val channelSnapshotDao: ChannelSnapshotDao,
     private val watchlistStore: WatchlistStore,
     private val hiddenTitlesStore: HiddenTitlesStore,
@@ -1319,7 +1316,7 @@ class DispatcharrSyncManager @Inject constructor(
             val id = cid to r.startMillis / 1000
             if (id in wanted) have += id
             else {
-                cancelAlarm(r.alarmRequestCode)
+                reminderScheduler.cancelAlarm(r.alarmRequestCode)
                 reminderDao.delete(r.reminderKey)
             }
         }
@@ -1329,41 +1326,15 @@ class DispatcharrSyncManager @Inject constructor(
             val name = m.nameOf[r.channelId] ?: r.channelName
             val startMs = r.start * 1000
             val key = reminderKey(name, r.title, startMs)
-            reminderDao.upsert(
-                ReminderEntity(
-                    reminderKey = key, channelName = name, programTitle = r.title,
-                    startMillis = startMs, endMillis = r.end * 1000,
-                    alarmRequestCode = key.hashCode(), playlistId = s.playlistId,
-                ),
+            val entity = ReminderEntity(
+                reminderKey = key, channelName = name, programTitle = r.title,
+                startMillis = startMs, endMillis = r.end * 1000,
+                alarmRequestCode = key.hashCode(), playlistId = s.playlistId,
+                channelId = localId,
             )
-            scheduleAlarm(key, name, r.title, localId, startMs)
+            reminderDao.upsert(entity)
+            reminderScheduler.schedule(entity)
         }
-    }
-
-    /** Same PendingIntent identity and 5-minute lead as RemindersViewModel. */
-    private fun scheduleAlarm(key: String, channelName: String, title: String, channelId: String, startMs: Long) {
-        val mgr = context.getSystemService(AlarmManager::class.java) ?: return
-        val triggerAt = (startMs - 5 * 60 * 1000L).coerceAtLeast(System.currentTimeMillis() + 1_000L)
-        val intent = Intent(context, ReminderBroadcastReceiver::class.java).apply {
-            putExtra(ReminderBroadcastReceiver.EXTRA_REMINDER_KEY, key)
-            putExtra(ReminderBroadcastReceiver.EXTRA_TITLE, title)
-            putExtra(ReminderBroadcastReceiver.EXTRA_CHANNEL_NAME, channelName)
-            putExtra(ReminderBroadcastReceiver.EXTRA_CHANNEL_ID, channelId)
-        }
-        val pi = PendingIntent.getBroadcast(
-            context, key.hashCode(), intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        runCatching { mgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
-    }
-
-    private fun cancelAlarm(requestCode: Int) {
-        val mgr = context.getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getBroadcast(
-            context, requestCode, Intent(context, ReminderBroadcastReceiver::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        mgr.cancel(pi)
     }
 
     companion object {

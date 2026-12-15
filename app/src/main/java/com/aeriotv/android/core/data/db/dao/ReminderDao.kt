@@ -28,12 +28,6 @@ interface ReminderDao {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeAll(): Flow<List<ReminderEntity>> = ProfileScope.token.flatMapLatest { observeAllIn(it) }
 
-    @Query("SELECT EXISTS(SELECT 1 FROM reminder WHERE reminderKey = :reminderKey AND profileScope = :scope)")
-    fun observeIsSetIn(reminderKey: String, scope: String): Flow<Boolean>
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun observeIsSet(reminderKey: String): Flow<Boolean> =
-        ProfileScope.token.flatMapLatest { observeIsSetIn(reminderKey, it) }
-
     @Query("SELECT * FROM reminder WHERE profileScope = :scope ORDER BY startMillis ASC")
     suspend fun allOnceIn(scope: String): List<ReminderEntity>
     suspend fun allOnce(): List<ReminderEntity> = allOnceIn(ProfileScope.current())

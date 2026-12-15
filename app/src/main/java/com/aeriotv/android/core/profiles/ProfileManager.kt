@@ -63,6 +63,7 @@ class ProfileManager @Inject constructor(
     private val favoriteDao: FavoriteChannelDao,
     private val watchProgressDao: WatchProgressDao,
     private val reminderDao: ReminderDao,
+    private val reminderScheduler: com.aeriotv.android.feature.reminders.ReminderScheduler,
     private val localRecordingDao: LocalRecordingDao,
     private val channelSnapshotDao: ChannelSnapshotDao,
     private val vodCatalogStore: VodCatalogStore,
@@ -819,18 +820,9 @@ class ProfileManager @Inject constructor(
         }
         runCatching { favoriteDao.deleteScope(profileId) }
         runCatching { watchProgressDao.deleteScope(profileId) }
-        // Cancel the profile's scheduled reminder alarms BEFORE the rows go:
-        // same PendingIntent identity as RemindersViewModel.cancelAlarm.
+        // Cancel the profile's scheduled reminder alarms BEFORE the rows go.
         runCatching {
-            val mgr = context.getSystemService(android.app.AlarmManager::class.java)
-            reminderDao.allOnceIn(profileId).forEach { r ->
-                val pi = android.app.PendingIntent.getBroadcast(
-                    context, r.alarmRequestCode,
-                    android.content.Intent(context, com.aeriotv.android.feature.reminders.ReminderBroadcastReceiver::class.java),
-                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-                mgr?.cancel(pi)
-            }
+            reminderDao.allOnceIn(profileId).forEach { r -> reminderScheduler.cancelAlarm(r.alarmRequestCode) }
             Log.i(TAG, "[PROFILE] cancelled reminder alarms for ${p.username}")
         }
         runCatching { reminderDao.deleteScope(profileId) }

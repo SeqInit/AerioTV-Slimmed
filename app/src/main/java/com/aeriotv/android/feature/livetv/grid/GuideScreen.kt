@@ -58,7 +58,6 @@ import com.aeriotv.android.core.data.db.entity.dispatcharrVersionAtLeast
 import com.aeriotv.android.core.data.db.entity.resolveGuideDays
 import com.aeriotv.android.core.data.db.entity.GUIDE_DAYS_ALL_MAX_AHEAD
 import com.aeriotv.android.core.data.db.entity.GUIDE_DAYS_ALL_MAX_BACK
-import com.aeriotv.android.core.data.db.entity.reminderKey
 import com.aeriotv.android.core.data.toInfoTarget
 import com.aeriotv.android.core.guide.GuideCatalog
 import com.aeriotv.android.core.tv.TvActionMenuDialog
@@ -167,8 +166,8 @@ fun GuideScreen(
     val favoritesOrNull by favoritesVm.all.collectAsStateWithLifecycle()
     val favoritesList = favoritesOrNull ?: emptyList()
     val favoriteIds = remember(favoritesList) { favoritesList.mapTo(HashSet()) { it.channelId } }
-    val reminders by remindersVm.all.collectAsStateWithLifecycle()
-    val reminderKeys = remember(reminders) { reminders.mapTo(HashSet()) { it.reminderKey } }
+    // Drives the cell menu and the grid's R badges (weekly repeats included).
+    val reminderIndex by remindersVm.index.collectAsStateWithLifecycle()
     val collections by collectionsVm.collections.collectAsStateWithLifecycle()
     // ANDROID: the TV guide is the sidebar layout: preview header, groups in
     // a left panel beside the side menu.
@@ -1286,6 +1285,10 @@ fun GuideScreen(
                 headerHeight = headerHeight,
                 favoriteIds = favoriteIds,
                 recordingWindows = recordingWindows,
+                reminderIndex = reminderIndex,
+                // The channel in the corner mini player: what's playing while
+                // the guide is up (fullscreen playback hides the guide).
+                playingChannelId = miniChannelId,
                 onPlay = { channel, cell ->
                     // Already-aired + within the catch-up window: play it from
                     // the start right away (no menu first). The rail tap hands
@@ -1483,7 +1486,6 @@ fun GuideScreen(
     menuFor?.let { (channel, cell) ->
         val notEnded = cell.endMillis > nowMs
         val isLive = nowMs in cell.startMillis until cell.endMillis
-        val key = reminderKey(channel.name, cell.title, cell.startMillis)
         val isFavorite = channel.id in favoriteIds
         val isRecent = channel.id in recentChannelIds
         val canRecord = dvrCanRecord && notEnded && (isLive || canRecordToServer)
@@ -1491,10 +1493,11 @@ fun GuideScreen(
         // Apple TV order (Logan 2026-09-02): Favorites, Collection,
         // Program Info, Record from Now, then the Android-only extras.
         val watchFromStart: () -> Unit = { startCatchup(channel, cell) }
-        val reminderSet = key in reminderKeys
-        val toggleReminder: () -> Unit = {
-            if (reminderSet) remindersVm.cancelReminder(key)
-            else remindersVm.setReminder(channel.name, cell.title, cell.startMillis, cell.endMillis, channel.id)
+        // The reminder on this slot: its own, or a weekly one landing on it
+        // (cancelling that cancels the whole weekly reminder).
+        val reminder = reminderIndex.find(channel.name, cell.title, cell.startMillis)
+        val setReminder: (Boolean) -> Unit = { weekly ->
+            remindersVm.setReminder(channel.name, cell.title, cell.startMillis, cell.endMillis, channel.id, weekly)
         }
     val actions = buildList {
         // Apple order on TV: Watch first only when a plain Select would
@@ -1514,7 +1517,17 @@ fun GuideScreen(
             if (canRecord) add(TvMenuAction(if (isLive) "Record from Now" else "Record") { recordTarget = cell.toInfoTarget(channel.name, channel.dispatcharrChannelId) })
             if (replayable) add(TvMenuAction("Watch from Start", onClick = watchFromStart))
             if (cell.startMillis > nowMs) {
-                add(TvMenuAction(if (reminderSet) "Cancel Reminder" else "Set Reminder", onClick = toggleReminder))
+                if (reminder == null) {
+                    add(TvMenuAction("Set Reminder") { setReminder(false) })
+                    add(TvMenuAction("Set Weekly Reminder") { setReminder(true) })
+                } else {
+                    add(TvMenuAction(if (reminder.recurring) "Cancel Weekly Reminder" else "Cancel Reminder", destructive = true) {
+                        remindersVm.cancelReminder(reminder.reminderKey)
+                    })
+                    add(TvMenuAction(if (reminder.recurring) "Stop Repeating Weekly" else "Repeat Weekly") {
+                        remindersVm.setWeekly(reminder.reminderKey, !reminder.recurring)
+                    })
+                }
             }
         }
     }

@@ -56,6 +56,7 @@ class AerioTVApplication : Application(), Configuration.Provider, SingletonImage
     @Inject lateinit var debugLogger: DebugLogger
     @Inject lateinit var appPreferences: AppPreferences
     @Inject lateinit var reminderBannerBus: ReminderBannerBus
+    @Inject lateinit var reminderScheduler: com.aeriotv.android.feature.reminders.ReminderScheduler
     @Inject lateinit var resourceTelemetry: ResourceTelemetry
     @Inject lateinit var memoryPressureBus: MemoryPressureBus
     @Inject lateinit var activeCredentials: ActivePlaylistCredentials
@@ -187,6 +188,11 @@ class AerioTVApplication : Application(), Configuration.Provider, SingletonImage
         // Track foreground state so reminders that fire while the app is open
         // surface as an in-app banner instead of a system notification.
         reminderBannerBus.bind()
+        // Re-arm every reminder alarm. A force-stop (and Android TV's own
+        // background killing on some boxes) wipes AlarmManager with no
+        // broadcast, so each launch restores them; same-request-code
+        // re-arming is idempotent. Also rolls missed weekly reminders forward.
+        appScope.launch { runCatching { reminderScheduler.rearmAll() } }
         // Live Rewind launch sweep (user clarification 2026-07-11: buffers
         // die an hour after the SESSION ends, "which may end up meaning it
         // should be deleted the NEXT time the app is launched").

@@ -78,7 +78,6 @@ import com.aeriotv.android.core.data.EPGProgramme
 import com.aeriotv.android.core.data.M3UChannel
 import com.aeriotv.android.core.data.ProgramInfoTarget
 import com.aeriotv.android.core.data.canReplay
-import com.aeriotv.android.core.data.db.entity.reminderKey
 import com.aeriotv.android.core.data.toInfoTarget
 import com.aeriotv.android.core.tv.TvActionMenuDialog
 import com.aeriotv.android.core.tv.TvMenuAction
@@ -897,11 +896,11 @@ private fun UpcomingProgrammeRow(
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     val menuGuard = com.aeriotv.android.core.tv.rememberTvMenuGuard()
-    val key = remember(programme, channelName) {
-        reminderKey(channelName, programme.title, programme.startMillis)
+    // This slot's reminder: its own, or a weekly one landing on it.
+    val reminderIndex by remindersVm.index.collectAsStateWithLifecycle()
+    val reminder = remember(reminderIndex, programme, channelName) {
+        reminderIndex.find(channelName, programme.title, programme.startMillis)
     }
-    val isReminderSet by remindersVm.observeIsSet(key)
-        .collectAsStateWithLifecycle(initialValue = false)
 
     Box {
         Row(
@@ -1012,26 +1011,40 @@ private fun UpcomingProgrammeRow(
                 add(TvMenuAction("Watch", Icons.Outlined.Replay) { watch() })
             }
             add(TvMenuAction("Program Info", Icons.Outlined.Info) { onTap() })
-            if (!isPast) add(
-                TvMenuAction(
-                    if (isReminderSet) "Cancel Reminder" else "Set Reminder",
-                    Icons.Outlined.Notifications,
-                ) {
-                    if (isReminderSet) {
-                        remindersVm.cancelReminder(key)
-                        Toast.makeText(context, "Reminder cancelled.", Toast.LENGTH_SHORT).show()
-                    } else {
-                        remindersVm.setReminder(
-                            channelName = channelName,
-                            programTitle = programme.title,
-                            startMillis = programme.startMillis,
-                            endMillis = programme.endMillis,
-                            channelId = channelId,
-                        )
-                        Toast.makeText(context, "Reminder set.", Toast.LENGTH_SHORT).show()
-                    }
-                },
-            )
+            if (!isPast) {
+                fun set(weekly: Boolean) {
+                    remindersVm.setReminder(
+                        channelName = channelName,
+                        programTitle = programme.title,
+                        startMillis = programme.startMillis,
+                        endMillis = programme.endMillis,
+                        channelId = channelId,
+                        weekly = weekly,
+                    )
+                    Toast.makeText(context, if (weekly) "Weekly reminder set." else "Reminder set.", Toast.LENGTH_SHORT).show()
+                }
+                if (reminder == null) {
+                    add(TvMenuAction("Set Reminder", Icons.Outlined.Notifications) { set(false) })
+                    add(TvMenuAction("Set Weekly Reminder", Icons.Outlined.Notifications) { set(true) })
+                } else {
+                    add(
+                        TvMenuAction(
+                            if (reminder.recurring) "Cancel Weekly Reminder" else "Cancel Reminder",
+                            Icons.Outlined.Notifications,
+                            destructive = true,
+                        ) {
+                            remindersVm.cancelReminder(reminder.reminderKey)
+                            Toast.makeText(context, "Reminder cancelled.", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    add(
+                        TvMenuAction(
+                            if (reminder.recurring) "Stop Repeating Weekly" else "Repeat Weekly",
+                            Icons.Outlined.Notifications,
+                        ) { remindersVm.setWeekly(reminder.reminderKey, !reminder.recurring) },
+                    )
+                }
+            }
             if (!isPast && dvrCanRecord) add(TvMenuAction("Record", Icons.Outlined.FiberManualRecord) { onShowRecord() })
         }
         if (menuOpen) {

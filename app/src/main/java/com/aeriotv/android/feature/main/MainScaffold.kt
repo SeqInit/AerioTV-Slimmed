@@ -252,6 +252,13 @@ fun MainScaffold(
         )
     val dvrVm: DvrViewModel = hiltViewModel()
     val dvrState by dvrVm.state.collectAsStateWithLifecycle()
+    // Reminders tab: shown once a reminder exists (setting one from the guide
+    // makes it appear); sticky for the session like the other content tabs,
+    // so deleting the last reminder on the page doesn't yank the tab away.
+    val remindersVm: com.aeriotv.android.feature.reminders.RemindersViewModel = hiltViewModel()
+    val hasReminders by androidx.compose.runtime.remember(remindersVm) {
+        remindersVm.all.map { it.isNotEmpty() }
+    }.collectAsStateWithLifecycle(initialValue = remindersVm.all.value.isNotEmpty())
     // hasRecordings: at least one recording (scheduled / recording / completed,
     // server or local) for the active source. Scheduling from the guide makes the
     // tab appear; deleting the last recording makes it disappear.
@@ -306,6 +313,7 @@ fun MainScaffold(
             hasFavorites = false,
             hasVod = hasVodContent,
             hasRecordings = hasRecordings,
+            hasReminders = hasReminders,
             splitVod = splitVod,
             hasMovies = hasMoviesContent,
             hasSeries = hasSeriesContent,
@@ -328,6 +336,7 @@ fun MainScaffold(
             hasFavorites = AppTab.Favorites in stickyTabs,
             hasVod = AppTab.OnDemand in stickyTabs,
             hasRecordings = AppTab.DVR in stickyTabs,
+            hasReminders = AppTab.Reminders in stickyTabs,
             splitVod = splitVod,
             hasMovies = AppTab.Movies in stickyTabs,
             hasSeries = AppTab.TVShows in stickyTabs,
@@ -869,6 +878,13 @@ private fun MainTabContent(
                     onWatchFromBeginning = onWatchFromBeginning,
                 )
             }
+            AppTab.Reminders -> {
+                com.aeriotv.android.feature.reminders.RemindersTabContent(
+                    channels = viewModel.state.collectAsStateWithLifecycle().value.channels,
+                    onWatchChannel = onChannelClick,
+                    onShowInGuide = { key, start -> viewModel.requestGuideJump(key, start) },
+                )
+            }
             AppTab.Movies -> {
     com.aeriotv.android.feature.movies.MediaTabContent(
                     kind = com.aeriotv.android.feature.movies.MediaKind.Movies,
@@ -1359,6 +1375,7 @@ private fun SettingsTabContent(
  *  - Favorites: the user has favorited at least one channel in the active playlist.
  *  - DVR: at least one recording exists (scheduled / recording / completed,
  *    server or local) for the active source.
+ *  - Reminders: the current profile has at least one programme reminder.
  *  - On Demand: the active source has advertised any VOD (movies or series), or
  *    is still loading its VOD library (loading bridge prevents cold-start flicker).
  *
@@ -1369,6 +1386,7 @@ internal fun visibleTabs(
     hasFavorites: Boolean = false,
     hasVod: Boolean = false,
     hasRecordings: Boolean = false,
+    hasReminders: Boolean = false,
     /** Phone/tablet media center: Movies + TV Shows instead of On Demand. */
     splitVod: Boolean = false,
     hasMovies: Boolean = hasVod,
@@ -1377,6 +1395,7 @@ internal fun visibleTabs(
     add(AppTab.LiveTV)
     if (hasFavorites) add(AppTab.Favorites)
     if (hasRecordings) add(AppTab.DVR)
+    if (hasReminders) add(AppTab.Reminders)
     if (splitVod) {
         if (hasMovies) add(AppTab.Movies)
         if (hasSeries) add(AppTab.TVShows)

@@ -11,7 +11,7 @@ import com.aeriotv.android.core.profiles.ProfileScope
  * @AppStorage map keyed by "channelName|title|startTs", same composite key
  * lives in [reminderKey] so the Android port preserves uniqueness semantics.
  *
- * The alarm itself is scheduled with AlarmManager at [startMillis] minus a
+ * The alarm itself is scheduled by ReminderScheduler at [startMillis] minus a
  * 5-minute pre-roll so users get a heads-up before the programme starts.
  *
  * `playlistId` is the new (DB v9) FK to PlaylistEntity. Cascade-delete on
@@ -19,7 +19,7 @@ import com.aeriotv.android.core.profiles.ProfileScope
  * Nullable + ON DELETE CASCADE so pre-v9 rows survive with null playlistId.
  * The AlarmManager registration is NOT auto-cancelled by this cascade, the
  * pending intent fires harmlessly with no row to fetch, and the broadcast
- * receiver no-ops on null lookup.
+ * receiver no-ops on null lookup (ReminderScheduler.onFired).
  */
 @Entity(
     tableName = "reminder",
@@ -46,6 +46,16 @@ data class ReminderEntity(
     /** Profiles (DB v37): "" = default profile (every pre-v37 row). */
     @ColumnInfo(defaultValue = "")
     val profileScope: String = ProfileScope.current(),
+    /** DB v39: the M3UChannel.id the reminder was set on, so the banner's
+     *  Watch tunes it after a re-arm. "" on older rows: the banner falls
+     *  back to the channel name. */
+    @ColumnInfo(defaultValue = "")
+    val channelId: String = "",
+    /** DB v39: weekly repeat. ANDROID: device-local, Dispatcharr Sync's
+     *  reminder rows (docs/DispatcharrSyncSchema.md) carry no repeat flag, so
+     *  other devices see each week's slot as a one-off reminder. */
+    @ColumnInfo(defaultValue = "0")
+    val recurring: Boolean = false,
 )
 
 /** Composite key matching the iOS shape so a reminder's identity is portable. */

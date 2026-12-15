@@ -22,6 +22,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- API 33+ explicit runtime permission for the ongoing notification. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Programme reminders fire at an exact time (ReminderScheduler): an
+         inexact alarm could land up to an hour late, after the show began.
+         USE_EXACT_ALARM is granted at install on 33+ (sideloaded fork, no
+         Play policy review); SCHEDULE_EXACT_ALARM covers 31-32, where it is
+         granted by default. Below 31 exact alarms need no permission. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <!-- Reminder alarms don't survive a reboot: ReminderRearmReceiver re-arms them. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Partial wake lock so a local DVR recording's download isn't stalled
          by CPU doze. Gated behind the "Keep device awake during recording"
          DVR setting (default ON, iOS parity). Normal-protection, granted at
@@ -136,6 +147,17 @@
         <receiver
             android:name=".feature.reminders.ReminderBroadcastReceiver"
             android:exported="false" />
+
+        <!-- BOOT_COMPLETED and the exact-alarm grant are protected system
+             broadcasts, so exported=false still receives them. -->
+        <receiver
+            android:name=".feature.reminders.ReminderRearmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!--
             FileProvider for sharing debug logs out of the app's private
